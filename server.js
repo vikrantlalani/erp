@@ -1,7 +1,7 @@
 import express from 'express';
 import { createRequire } from 'module';
 import { installPriceUpdates } from './src/utils/productUpdates.js';
-import { getInventoryStatus, getExternalCatalog, syncPurchaseToInventory, syncSaleToInventory, ensureInventoryServices, syncAllErpOrdersToInventory, getExternalRentals, syncRentalPaymentsToReceipts, syncErpRentalToInventory, adjustRentalAllocationDelta, recordExternalRentalPayment, setEmbeddedInventoryPort } from './src/utils/inventoryBridge.js';
+import { getInventoryStatus, getExternalCatalog, syncPurchaseToInventory, syncSaleToInventory, ensureInventoryServices, syncAllErpOrdersToInventory, getExternalRentals, syncRentalPaymentsToReceipts, syncErpRentalToInventory, adjustRentalAllocationDelta, recordExternalRentalPayment, setEmbeddedInventoryPort, syncProductToInventory, syncStockAdjustmentToInventory, syncDebitNoteToInventory, syncProductionToInventory, syncPurchaseOrderToInventory, syncReceiptToInventory } from './src/utils/inventoryBridge.js';
 // v1.10.0 — `cors` package no longer imported. The CORS-lockdown
 // middleware below is intentionally custom + strict (localhost only)
 // where `cors()` echoed `*` for every origin.
@@ -946,21 +946,29 @@ app.get('/api/products', (req, res) => {
   res.json(products);
 });
 
-app.post('/api/products', (req, res) => {
+app.post('/api/products', async (req, res) => {
   const product = req.body;
   if (!product.id) product.id = 'prod_' + Date.now() + crypto.randomBytes(3).toString('hex');
   // v1.10.83 (#121) - a service has no stock, whoever saves it (a purchase
   // bill adds quantities to every product on it).
   if (product.kind === 'service') delete product.stock;
   const filePath = path.join(DATA_DIR, 'products', safeFileName(product.id) + '.json');
+  const before = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
   writeJSON(filePath, product);
-  res.json({ success: true, id: product.id });
+  const inventorySync = await syncProductToInventory(before, product);
+  if (inventorySync?.extProductId && !product.extProductId) {
+    product.extProductId = inventorySync.extProductId;
+    writeJSON(filePath, product);
+  }
+  res.json({ success: true, id: product.id, inventorySync });
 });
 
-app.delete('/api/products/:id', (req, res) => {
+app.delete('/api/products/:id', async (req, res) => {
   const filePath = path.join(DATA_DIR, 'products', safeFileName(req.params.id) + '.json');
+  const before = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
   deleteFile(filePath);
-  res.json({ success: true });
+  const inventorySync = before ? await syncProductToInventory(before, null) : { ok: true, skipped: true };
+  res.json({ success: true, inventorySync });
 });
 
 // ========================
@@ -1029,7 +1037,7 @@ app.get('/api/productions', (req, res) => {
   res.json(rows);
 });
 
-app.post('/api/productions', (req, res) => {
+app.post('/api/productions', async (req, res) => {
   const entry = req.body;
   if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || !entry.id) return errRes(res, 400, 'bad-request');
   const file = path.join(PRODUCTIONS_DIR, safeFileName(entry.id) + '.json');
@@ -1040,14 +1048,15 @@ app.post('/api/productions', (req, res) => {
   try {
     commitStock(stockMoves(entry.stockApplied, false), () => writeJSON(file, entry));
     invalidateCache('products');
-    res.json({ success: true, id: entry.id });
+    const inventorySync = await syncProductionToInventory(entry, false, readAllFromDir('products'));
+    res.json({ success: true, id: entry.id, inventorySync });
   } catch (err) {
     if (err?.status) return errRes(res, err.status, err.code);
     errRes(res, 500, 'server-error', err);
   }
 });
 
-app.delete('/api/productions/:id', (req, res) => {
+app.delete('/api/productions/:id', async (req, res) => {
   const file = path.join(PRODUCTIONS_DIR, safeFileName(req.params.id) + '.json');
   if (!isPathInside(file, PRODUCTIONS_DIR)) return errRes(res, 400, 'invalid-path');
   const entry = readJSON(file, null);
@@ -1058,7 +1067,8 @@ app.delete('/api/productions/:id', (req, res) => {
   try {
     commitStock(stockMoves(back, true), () => deleteFile(file));
     invalidateCache('products');
-    res.json({ success: true });
+    const inventorySync = await syncProductionToInventory(entry, true, readAllFromDir('products'));
+    res.json({ success: true, inventorySync });
   } catch (err) {
     if (err?.status) return errRes(res, err.status, err.code);
     errRes(res, 500, 'server-error', err);
@@ -1123,12 +1133,13 @@ app.get('/api/receipts', async (req, res) => {
   res.json(receipts);
 });
 
-app.post('/api/receipts', (req, res) => {
+app.post('/api/receipts', async (req, res) => {
   const receipt = req.body;
   if (!receipt.id) receipt.id = 'rcp_' + Date.now() + crypto.randomBytes(3).toString('hex');
   if (!receipt.recordedAt && !receipt.createdAt) receipt.createdAt = new Date().toISOString();
   const filePath = path.join(DATA_DIR, 'receipts', safeFileName(receipt.id) + '.json');
   writeJSON(filePath, receipt);
+  await syncReceiptToInventory(receipt, readAllFromDir('bills'), readAllFromDir('products')).catch(() => {});
   res.json({ success: true, id: receipt.id });
 });
 
@@ -1674,7 +1685,7 @@ app.get('/api/purchase-orders', (req, res) => {
   res.json(orders);
 });
 
-app.post('/api/purchase-orders', (req, res) => {
+app.post('/api/purchase-orders', async (req, res) => {
   const order = req.body;
   if (!order || typeof order !== 'object' || Array.isArray(order)) return errRes(res, 400, 'bad-request');
   if (order.id !== undefined && (typeof order.id !== 'string' || !order.id.trim())) return errRes(res, 400, 'bad-request');
@@ -1683,7 +1694,8 @@ app.post('/api/purchase-orders', (req, res) => {
   const filePath = path.join(dir, safeFileName(order.id) + '.json');
   if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
   writeJSON(filePath, order);
-  res.json({ success: true, id: order.id });
+  const inventorySync = await syncPurchaseOrderToInventory(order, readAllFromDir('products'));
+  res.json({ success: true, id: order.id, inventorySync });
 });
 
 // v1.10.85 (#168) - debit notes (purchase returns), a folder of their own like
@@ -1697,7 +1709,7 @@ app.get('/api/debit-notes', (req, res) => {
   res.json(notes);
 });
 
-app.post('/api/debit-notes', (req, res) => {
+app.post('/api/debit-notes', async (req, res) => {
   const note = req.body;
   if (!note || typeof note !== 'object' || Array.isArray(note)) return errRes(res, 400, 'bad-request');
   if (note.id !== undefined && (typeof note.id !== 'string' || !note.id.trim())) return errRes(res, 400, 'bad-request');
@@ -1706,16 +1718,20 @@ app.post('/api/debit-notes', (req, res) => {
   const dir = path.join(DATA_DIR, 'debit-notes');
   const filePath = path.join(dir, safeFileName(note.id) + '.json');
   if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
+  const before = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
   writeJSON(filePath, note);
-  res.json({ success: true, id: note.id });
+  const inventorySync = await syncDebitNoteToInventory(before, note, readAllFromDir('products'));
+  res.json({ success: true, id: note.id, inventorySync });
 });
 
-app.delete('/api/debit-notes/:id', (req, res) => {
+app.delete('/api/debit-notes/:id', async (req, res) => {
   const dir = path.join(DATA_DIR, 'debit-notes');
   const filePath = path.join(dir, safeFileName(req.params.id) + '.json');
   if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
+  const before = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
   deleteFile(filePath);
-  res.json({ success: true });
+  const inventorySync = before ? await syncDebitNoteToInventory(before, null, readAllFromDir('products')) : { ok: true, synced: [] };
+  res.json({ success: true, inventorySync });
 });
 
 // v1.10.87 (#194) - saved suppliers (Purchases -> Suppliers), one file each,
@@ -1766,7 +1782,7 @@ app.get('/api/stock-adjustments', (req, res) => {
 // on file is refused: an adjustment is never changed, only deleted.
 const realDay = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`))
   && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
-app.post('/api/stock-adjustments', (req, res) => {
+app.post('/api/stock-adjustments', async (req, res) => {
   const a = req.body;
   if (!a || typeof a !== 'object' || Array.isArray(a)) return errRes(res, 400, 'bad-request');
   if (a.id !== undefined && (typeof a.id !== 'string' || !a.id.trim())) return errRes(res, 400, 'bad-request');
@@ -1785,17 +1801,19 @@ app.post('/api/stock-adjustments', (req, res) => {
     createdAt: new Date().toISOString(),
   };
   writeJSON(filePath, record);
-  res.json({ success: true, id, record });
+  const inventorySync = await syncStockAdjustmentToInventory(record, false, readAllFromDir('products'));
+  res.json({ success: true, id, record, inventorySync });
 });
 // Answers with the record it removed, so the page puts back exactly the stock
 // it moved; one not on file is 404 and nothing is put back.
-app.delete('/api/stock-adjustments/:id', (req, res) => {
+app.delete('/api/stock-adjustments/:id', async (req, res) => {
   const filePath = path.join(ADJ_DIR, safeFileName(req.params.id) + '.json');
   if (!isPathInside(filePath, ADJ_DIR)) return errRes(res, 400, 'invalid-path');
   const record = readJSON(filePath, null);
   if (!record) return errRes(res, 404, 'not-found');
   deleteFile(filePath);
-  res.json({ success: true, record });
+  const inventorySync = await syncStockAdjustmentToInventory(record, true, readAllFromDir('products'));
+  res.json({ success: true, record, inventorySync });
 });
 
 // v1.10.83 - the cash book's own entries (cash recorded on invoices, receipts

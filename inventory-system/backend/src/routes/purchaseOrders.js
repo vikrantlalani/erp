@@ -52,7 +52,8 @@ router.post('/', protect, validate(schemas.purchaseOrder), async (req, res, next
 
 router.put('/erp-sync', protect, async (req, res, next) => {
   try {
-    const { poNumber, supplierName, items, totalAmount, notes, cancelled } = req.body;
+    const { poNumber, supplierName, items, totalAmount, notes, cancelled, status } = req.body;
+    const nextStatus = ['PENDING', 'APPROVED', 'RECEIVED', 'CANCELLED'].includes(status) ? status : 'RECEIVED';
     if (!poNumber) return res.status(400).json({ error: 'poNumber is required' });
     if (cancelled || !Array.isArray(items) || items.length === 0) {
       const updated = await PurchaseOrder.findOneAndUpdate(
@@ -67,7 +68,7 @@ router.put('/erp-sync', protect, async (req, res, next) => {
       existing.supplierName = supplierName || existing.supplierName;
       existing.items = items;
       existing.totalAmount = Number(totalAmount) || items.reduce((s, i) => s + i.quantity * i.unitCost, 0);
-      existing.status = 'RECEIVED';
+      existing.status = nextStatus;
       existing.notes = notes || '';
       await existing.save();
       return res.json(existing);
@@ -78,7 +79,7 @@ router.put('/erp-sync', protect, async (req, res, next) => {
       locationId: 'store-fort',
       items,
       totalAmount: Number(totalAmount) || 0,
-      status: 'RECEIVED',
+      status: nextStatus,
       notes: notes || ''
     });
     res.status(201).json(po);

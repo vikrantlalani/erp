@@ -788,3 +788,253 @@ export async function syncErpRentalToInventory(rental, localProducts = [], cance
   } catch { /* non-fatal */ }
 }
 
+/**
+ * Syncs an ERP product create/update/delete (for goods) to Inventory System.
+ */
+export async function syncProductToInventory(beforeProduct, afterProduct) {
+  try {
+    const src = afterProduct || beforeProduct;
+    if (!src || src.kind === 'service' || !String(src.name || '').trim()) return { ok: true, skipped: true };
+    const catalog = await getExternalCatalog();
+    const indexes = buildIndexes(catalog);
+    const matched = resolveCatalogProduct({
+      extProductId: src.extProductId,
+      productId: src.id,
+      barcode: src.barcode,
+      sku: src.sku,
+      name: src.name,
+    }, indexes, new Map());
+
+    if (!afterProduct) {
+      if (matched?.extProductId) {
+        const currentStock = Number(matched.stock) || 0;
+        if (currentStock > 0) {
+          await adjustInventoryStock(matched.extProductId, -currentStock, `ERP Deleted Product (${src.name})`);
+        }
+      }
+      return { ok: true, deleted: Boolean(matched?.extProductId) };
+    }
+
+    const cost = Math.max(0, Number(afterProduct.purchasePrice) || Number(afterProduct.costPrice) || 0);
+    const selling = Math.max(0, Number(afterProduct.rate) || Number(afterProduct.sellingPrice) || cost);
+    let target = matched;
+
+    if (!target) {
+      const created = await ensureProductInInventory({
+        ...afterProduct,
+        rate: cost,
+        sellingPrice: selling,
+      }, afterProduct.supplierName || '', indexes);
+      target = created?.mapped || null;
+    } else {
+      await authedRequest(`/products/${encodeURIComponent(target.extProductId)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: String(afterProduct.name).trim(),
+          category: String(afterProduct.category || target.category || 'Hardware').trim() || 'Hardware',
+          brand: String(afterProduct.brand || target.brand || 'Lalani').trim() || 'Lalani',
+          model: String(afterProduct.model || afterProduct.hsn || target.model || afterProduct.name).trim().slice(0, 48) || 'Standard',
+          costPrice: cost,
+          sellingPrice: selling,
+          rentalPricePerMonth: Math.max(0, Number(afterProduct.rentalPricePerMonth) || 0),
+          reorderLevel: Math.max(0, Math.round(Number(afterProduct.minStock) || 5)),
+          supplierName: String(afterProduct.supplierName || target.supplierName || '').trim(),
+          description: String(afterProduct.description || target.description || '').trim(),
+          ...(String(afterProduct.barcode || '').trim() ? { barcode: String(afterProduct.barcode).trim() } : {}),
+          ...(String(afterProduct.sku || '').trim() ? { sku: String(afterProduct.sku).trim() } : {}),
+        }),
+      });
+    }
+
+    if (target?.extProductId) {
+      const stockDelta = Math.round((Number(afterProduct.stock) || 0) - (Number(beforeProduct?.stock) || 0));
+      if (stockDelta !== 0) {
+        await adjustInventoryStock(
+          target.extProductId,
+          stockDelta,
+          `ERP Product ${beforeProduct ? 'Stock Update' : 'Opening Stock'} (${afterProduct.name})`,
+        );
+      }
+      return { ok: true, extProductId: target.extProductId };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Product inventory sync failed' };
+  }
+}
+
+/**
+ * Syncs an ERP Stock Adjustment create or delete to Inventory System.
+ */
+export async function syncStockAdjustmentToInventory(record, isDelete = false, localProducts = []) {
+  try {
+    if (!record || !record.quantity) return { ok: true, skipped: true };
+    const catalog = await getExternalCatalog();
+    const indexes = buildIndexes(catalog);
+    const localMap = new Map((localProducts || []).map((p) => [p.id, p]));
+    let matched = resolveCatalogProduct({ productId: record.productId, name: record.productName }, indexes, localMap);
+    if (!matched && record.productName) {
+      const created = await ensureProductInInventory({ name: record.productName }, '', indexes);
+      matched = created?.mapped || null;
+    }
+    if (!matched?.extProductId) return { ok: true, skipped: true };
+    const delta = (isDelete ? -1 : 1) * Math.round(Number(record.quantity) || 0);
+    if (!delta) return { ok: true, skipped: true };
+    const adj = await adjustInventoryStock(
+      matched.extProductId,
+      delta,
+      `ERP ${isDelete ? 'Reverted ' : ''}Stock Adjustment (${record.reason || 'Adjustment'}${record.note ? `: ${record.note}` : ''})`,
+    );
+    return { ok: true, synced: adj ? [adj] : [] };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Stock adjustment inventory sync failed' };
+  }
+}
+
+/**
+ * Syncs an ERP Debit Note (Purchase Return) create/edit/delete to Inventory System.
+ */
+export async function syncDebitNoteToInventory(beforeNote, afterNote, localProducts = []) {
+  try {
+    const catalog = await getExternalCatalog();
+    const indexes = buildIndexes(catalog);
+    const localMap = new Map((localProducts || []).map((p) => [p.id, p]));
+    const deltas = new Map();
+    const accumulate = (note, sign) => {
+      if (!note || note.status === 'cancelled') return;
+      for (const it of note.items || []) {
+        if (!it?.name) continue;
+        const q = Number(baseQty(it)) || Number(it.quantity) || 0;
+        if (!q) continue;
+        const matched = resolveCatalogProduct(it, indexes, localMap);
+        if (!matched?.extProductId) continue;
+        const prev = deltas.get(matched.extProductId) || { delta: 0, matched };
+        deltas.set(matched.extProductId, { delta: prev.delta + sign * q, matched });
+      }
+    };
+    // Debit note returns goods to supplier (-qty); deleting/reverting restores (+qty)
+    accumulate(beforeNote, 1);
+    accumulate(afterNote, -1);
+
+    const refNo = afterNote?.dnNumber || beforeNote?.dnNumber || afterNote?.id || beforeNote?.id || 'DN';
+    const synced = [];
+    for (const entry of deltas.values()) {
+      const qtyDelta = Math.round(entry.delta);
+      if (!qtyDelta) continue;
+      const adj = await adjustInventoryStock(
+        entry.matched.extProductId,
+        qtyDelta,
+        `ERP Debit Note ${!afterNote ? 'Deleted ' : ''}#${refNo}`,
+      );
+      if (adj) synced.push({ ...adj, name: entry.matched.name });
+    }
+    return { ok: true, synced };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Debit note inventory sync failed' };
+  }
+}
+
+/**
+ * Syncs an ERP Production (manufacturing/assembly) entry create or delete to Inventory System.
+ */
+export async function syncProductionToInventory(entry, isDelete = false, localProducts = []) {
+  try {
+    const changes = entry?.stockApplied;
+    if (!changes || typeof changes !== 'object') return { ok: true, skipped: true };
+    const catalog = await getExternalCatalog();
+    const indexes = buildIndexes(catalog);
+    const localMap = new Map((localProducts || []).map((p) => [p.id, p]));
+    const synced = [];
+    const sign = isDelete ? -1 : 1;
+    for (const [prodId, change] of Object.entries(changes)) {
+      const delta = Math.round(sign * (Number(change) || 0));
+      if (!delta) continue;
+      const matched = resolveCatalogProduct({ productId: prodId }, indexes, localMap);
+      if (!matched?.extProductId) continue;
+      const adj = await adjustInventoryStock(
+        matched.extProductId,
+        delta,
+        `ERP Production ${isDelete ? 'Deleted ' : ''}#${entry.id || 'Assembly'}`,
+      );
+      if (adj) synced.push({ ...adj, name: matched.name });
+    }
+    return { ok: true, synced };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Production inventory sync failed' };
+  }
+}
+
+/**
+ * Syncs an ERP Purchase Order (pending/cancelled) to Inventory System PurchaseOrder log.
+ */
+export async function syncPurchaseOrderToInventory(order, localProducts = []) {
+  try {
+    if (!order) return { ok: true, skipped: true };
+    const catalog = await getExternalCatalog();
+    const indexes = buildIndexes(catalog);
+    const localMap = new Map((localProducts || []).map((p) => [p.id, p]));
+    const poNumber = `ERP-PO-${String(order.poNumber || order.id || 'PO').trim()}`;
+    if (order.status === 'cancelled') {
+      await authedRequest('/orders/erp-sync', {
+        method: 'PUT',
+        body: JSON.stringify({ poNumber, cancelled: true, status: 'CANCELLED', notes: 'Cancelled in Lalani ERP' }),
+      });
+      return { ok: true, cancelled: true };
+    }
+    const items = [];
+    for (const it of order.items || []) {
+      if (!it?.name) continue;
+      const qty = Math.max(1, Math.round(Number(baseQty(it)) || Number(it.quantity) || 1));
+      let matched = resolveCatalogProduct(it, indexes, localMap);
+      if (!matched) {
+        const res = await ensureProductInInventory(it, order.supplierName || '', indexes);
+        if (res?.mapped) matched = res.mapped;
+      }
+      if (!matched) continue;
+      items.push({
+        productId: matched.extProductId,
+        sku: matched.sku || `ERP-${matched.extProductId.slice(-6).toUpperCase()}`,
+        name: matched.name,
+        quantity: qty,
+        unitCost: Math.max(0, Number(it.rate) || 0),
+      });
+    }
+    if (!items.length) return { ok: true, skipped: true };
+    await authedRequest('/orders/erp-sync', {
+      method: 'PUT',
+      body: JSON.stringify({
+        poNumber,
+        supplierName: order.supplierName || 'ERP Supplier',
+        items,
+        totalAmount: Number(order.totalAmount) || 0,
+        status: 'PENDING',
+        notes: `ERP Purchase Order ${order.poNumber || order.id}`,
+      }),
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'PO inventory sync failed' };
+  }
+}
+
+/**
+ * Syncs a receipt against an invoice back to the matching SaleOrder paymentStatus in Inventory System.
+ */
+export async function syncReceiptToInventory(receipt, bills = [], localProducts = []) {
+  try {
+    if (!receipt) return { ok: true, skipped: true };
+    const targetRef = norm(receipt.againstInvoice || receipt.invoiceNumber || '');
+    const targetBillId = receipt.billId || '';
+    const bill = (bills || []).find((b) => (targetBillId && b.id === targetBillId)
+      || (targetRef && (norm(b.invoiceNumber) === targetRef || norm(b.id) === targetRef)));
+    if (!bill) return { ok: true, skipped: true };
+    const catalog = await getExternalCatalog();
+    const indexes = buildIndexes(catalog);
+    const localMap = new Map((localProducts || []).map((p) => [p.id, p]));
+    await syncSaleOrderRecord(bill, null, indexes, localMap);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Receipt inventory sync failed' };
+  }
+}
+
