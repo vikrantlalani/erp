@@ -160,6 +160,7 @@ function App() {
     try { return !localStorage.getItem('freegstbill_onboarded'); } catch { return false; }
   });
   const [serverDown, setServerDown] = useState(false);
+  const [serverError, setServerError] = useState('');
   const [cloudApiInput, setCloudApiInput] = useState(() => {
     try { return String(import.meta.env.VITE_API_URL || localStorage.getItem('lalani_api_base') || '').trim(); } catch { return ''; }
   });
@@ -440,19 +441,15 @@ function App() {
 
     const checkServer = async () => {
       try {
-        // v1.10.84 - is the app's server really running? A GET can be answered
-        // by the offline copy (the api-cache), so with the server stopped the
-        // app showed old data with a green "running" dot. HEAD reaches the
-        // server or fails.
-        const live = await fetch('/api/profile', { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(8000) });
-        if (live.ok) {
+        // Use GET with cache: 'no-store' (avoids HEAD + proxy content-encoding issues across cloud proxies)
+        const res = await fetch('/api/profile', { method: 'GET', cache: 'no-store', signal: AbortSignal.timeout(15000) });
+        if (res.ok) {
           if (cancelled) return;
           misses = 0;
           setServerDown(false);
+          setServerError('');
           setServerStatus('online');
           if (!profileLoaded.current) {
-            const res = await fetch('/api/profile', { signal: AbortSignal.timeout(8000) });
-            if (!res.ok) throw new Error('not ok');
             const p = await res.json();
             profileLoaded.current = true; // only now: a reply cut short is asked again
             await takeSettingsOf(p); // v1.10.89 (#279)
@@ -464,10 +461,11 @@ function App() {
           }
           return;
         }
-        throw new Error('not ok');
-      } catch {
+        throw new Error(`HTTP ${res.status}`);
+      } catch (err) {
         if (cancelled) return;
         misses += 1;
+        setServerError(err?.message || 'Network error');
         if (!profileLoaded.current || misses >= 3) {
           setServerDown(true);
           setServerStatus('offline');
@@ -1070,6 +1068,11 @@ function App() {
             <div className="server-down-spinner" />
             <span>{isHostedOnline ? 'Connecting to backend... this page will open automatically.' : 'Starting... this page will open automatically.'}</span>
           </div>
+          {serverError && (
+            <p style={{ marginTop: '0.5rem', fontSize: '0.74rem', color: '#f87171', wordBreak: 'break-word' }}>
+              Last check: {serverError}
+            </p>
+          )}
         </div>
       </div>
     );
