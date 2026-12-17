@@ -17,7 +17,6 @@
  *
  * Pure: no React, no storage (tested in scripts/accounts-test.mjs).
  */
-import { getPaymentAccounts } from '../utils.js';
 import { linkedMoneyLines, ownCashLines, isCash, cashBookView, cashTotals } from './cashBook.js';
 import { hasPurchasePayments, purchaseOwed } from './purchasePayments.js';
 import { CASH } from './transfers.js';
@@ -28,24 +27,20 @@ export const NO_BANK = 'bank';
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-// Cash in hand first, then each payment account in Settings (archived ones
-// too: their money stays in the books; `active` says if forms offer it).
-export function moneyAccounts(profile) {
-  const banks = getPaymentAccounts(profile).map((a) => ({
-    id: a.id, name: String(a.label || a.bankName || 'Bank account').trim(), kind: 'bank',
-    isDefault: !!a.isDefault, active: a.isActive !== false, upiId: a.upiId || '', bankName: a.bankName || '',
-  }));
+// Unified Cash & Bank ledger: all cash, bank, UPI, card and digital money
+// transactions flow into one combined Cash & Bank balance.
+export function moneyAccounts() {
   return [
-    { id: CASH, name: 'Cash in hand', kind: 'cash', isDefault: false, active: true },
-    ...(banks.length ? banks : [{ id: NO_BANK, name: 'Bank', kind: 'bank', isDefault: true, active: true }]),
+    { id: CASH, name: 'Cash & Bank', kind: 'cash', isDefault: true, active: true },
   ];
 }
 
 const isBank = (accounts, id) => !!id && accounts.some((a) => a.kind === 'bank' && a.id === id);
-export const defaultBankId = (accounts) => (accounts.find((a) => a.kind === 'bank' && a.isDefault) || accounts.find((a) => a.kind === 'bank'))?.id || NO_BANK;
+export const defaultBankId = (accounts) => (accounts.find((a) => a.kind === 'bank' && a.isDefault) || accounts.find((a) => a.kind === 'bank') || accounts[0])?.id || CASH;
 
-// The account a money line lands in.
+// The account a money line lands in (routes everything into the unified Cash & Bank ledger when single).
 export function accountFor(line, accounts) {
+  if (accounts.length === 1) return accounts[0].id;
   if (isCash(line.mode)) return CASH;
   if (isBank(accounts, line.accountId)) return line.accountId;
   if (isBank(accounts, line.billAccount)) return line.billAccount;

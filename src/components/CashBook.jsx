@@ -5,20 +5,17 @@
 // hand's ledger (with cash moved to or from the bank and the owner's cash),
 // and the Accounts tab has every bank account (BankAccounts.jsx).
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { Banknote, Landmark, ArrowDownLeft, ArrowUpRight, Edit3, Trash2, Search, X, Save, ExternalLink, Wallet } from 'lucide-react';
+import { Banknote, ArrowDownLeft, ArrowUpRight, Edit3, Trash2, Search, X, Save, ExternalLink } from 'lucide-react';
 import { saveCashEntry, deleteCashEntry, getAllClients } from '../store';
 import { formatCurrency, localToday, parseLocalDate } from '../utils';
 import { CASH_CATEGORIES, validateCashEntry, cashBookView, cashSummary, periodRange } from '../utils/cashBook';
-import { liveLines, CASH } from '../utils/accounts';
 import { useMoneyBook } from './useMoneyBook';
-import BankAccounts from './BankAccounts';
 import { toast } from './Toast';
 import { toastUndo } from './undoToast';
 import { confirmAction } from './ConfirmModal';
 import HelpButton from './HelpButton';
 import PageHeader from './PageHeader';
 import TableExport from './TableExport';
-import BankMatching from './BankMatching';
 import ComboInput from './ComboInput';
 import EditDialog from './EditDialog';
 
@@ -98,35 +95,11 @@ function EditEntryDialog({ entry, names, onSave, onDelete, onClose }) {
   );
 }
 
-// v1.10.85 (#175) - two tabs: the cash book, and Bank matching for the bank
-// statement (money in and out of the bank, next to the cash).
-// v1.10.88 (#245) - and Accounts: cash in hand and each bank account, money
-// moved between them, the owner's money, and each account's ledger.
-const TABS = [
-  ['cash', 'Cash', Banknote, 'Show the cash book'],
-  ['accounts', 'Accounts', Wallet, 'Cash in hand and each bank account: balances, money moved between them and their ledgers'],
-  ['bank', 'Bank matching', Landmark, 'Match your bank statement with your books'],
-];
 export default function CashBook({ onOpenView }) {
-  const [tab, setTab] = useState('cash');
-  const tabs = (
-    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }} role="group" aria-label="Cash or bank">
-      {TABS.map((t) => {
-        const [id, label, Icon, title] = t;
-        return (
-          <button key={id} type="button" className={`btn ${tab === id ? 'btn-primary' : 'btn-secondary'}`} aria-pressed={tab === id} onClick={() => setTab(id)} title={title}>
-            <Icon size={16} /> {label}
-          </button>
-        );
-      })}
-    </div>
-  );
-  if (tab === 'bank') return <BankMatching tabs={tabs} />;
-  if (tab === 'accounts') return <BankAccounts tabs={tabs} onOpenView={onOpenView} />;
-  return <CashBookMain tabs={tabs} onOpenView={onOpenView} onOpenAccounts={() => setTab('accounts')} />;
+  return <CashBookMain onOpenView={onOpenView} />;
 }
 
-function CashBookMain({ tabs, onOpenView, onOpenAccounts }) {
+function CashBookMain({ onOpenView }) {
   const { book: moneyBook, lines: allLines, patch } = useMoneyBook();
   const [clientNames, setClientNames] = useState([]);
   const [added, setAdded] = useState([]); // names typed since the screen opened
@@ -143,9 +116,8 @@ function CashBookMain({ tabs, onOpenView, onOpenAccounts }) {
   const entries = moneyBook?.records.cashEntries;
   // Names to pick from: clients (shared by every business) and names used here before.
   const names = useMemo(() => [...new Set([...clientNames, ...(entries || []).map((e) => e.name), ...added].filter(Boolean))].sort(), [clientNames, entries, added]);
-  // v1.10.88 (#245) - Cash in hand's lines: the cash book's own entries, cash
-  // recorded elsewhere, and cash moved to or from the bank.
-  const lines = useMemo(() => liveLines(allLines, CASH), [allLines]);
+  // Unified Cash & Bank pool: every monetary transaction across sales, purchases, expenses, receipts & manual entries.
+  const lines = useMemo(() => allLines.filter((l) => !l.dropped && l.kind !== 'transfer'), [allLines]);
   const summary = cashSummary(lines);
   const range = period === 'custom' ? custom : periodRange(period);
   const book = cashBookView(lines, { ...range, search });
@@ -232,16 +204,15 @@ function CashBookMain({ tabs, onOpenView, onOpenAccounts }) {
   return (
     <div className="dashboard-container">
       <PageHeader
-        title="Cash book"
-        help={{ title: 'Cash book', doc: 'cash-book' }}
-        subtitle="Cash in and out, with the cash in hand"
-        extras={tabs}
+        title="Cash & Bank Balance"
+        help={{ title: 'Cash & Bank', doc: 'cash-book' }}
+        subtitle="Unified transaction ledger — all sales, purchases, expenses, receipts & direct entries"
       />
 
       <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))' }}>
         <div className="stat-card">
           <div className="stat-icon stat-icon-blue"><Banknote size={22} /></div>
-          <div><p className="stat-label">Cash in hand<HelpButton title="Cash in hand" doc="cash-book#cash-in-hand" size={14} /></p><h2 className="stat-value" style={{ color: summary.inHand < 0 ? 'var(--danger)' : undefined }}>{formatCurrency(summary.inHand)}</h2></div>
+          <div><p className="stat-label">Cash &amp; Bank Balance</p><h2 className="stat-value" style={{ color: summary.inHand < 0 ? 'var(--danger)' : undefined }}>{formatCurrency(summary.inHand)}</h2></div>
         </div>
         {[['Today', summary.today], ['This month', summary.month]].map(([label, t]) => (
           <div className="stat-card" key={label}>
@@ -343,9 +314,9 @@ function CashBookMain({ tabs, onOpenView, onOpenAccounts }) {
                     </td>
                     <td>
                       {l.category && <span className="type-badge">{l.category}</span>}
-                      {l.source !== 'own' && (
-                        <button type="button" className="type-badge" onClick={() => (l.source === 'transfer' ? onOpenAccounts() : onOpenView?.(l.view))}
-                          title={l.source === 'transfer' ? 'Made on the Accounts tab: change it there' : `Made on ${SOURCE_SCREEN[l.view]}: change it there`}
+                      {l.source !== 'own' && l.view && (
+                        <button type="button" className="type-badge" onClick={() => onOpenView?.(l.view)}
+                          title={`Made on ${SOURCE_SCREEN[l.view] || l.view}: view it there`}
                           style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', border: '1px dashed var(--border-color)', marginLeft: l.category ? 4 : 0 }}>
                           {l.label} <ExternalLink size={11} />
                         </button>

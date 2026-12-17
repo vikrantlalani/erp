@@ -32,6 +32,7 @@ import { ensureToken, findOrCreateFolder, uploadPDF } from '../services/googleDr
 import { isOfflineMode } from '../utils/offlineMode';
 import RichEditor from './RichEditor';
 import ItemTextControls from './ItemTextControls';
+import { ledgerTypeOf } from '../utils/ledgerTypes';
 import { DETAIL_CHOICES, LINE_EXTRAS, lineExtraShown, shownDetailFields, usedDetailFields, usedLineExtras } from '../utils/detailFields';
 import InvoicePanelSettings from './InvoicePanelSettings';
 import InvoicePreview from './InvoicePreview';
@@ -1078,6 +1079,10 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
   // Enter commits, Escape closes. -1 = no highlight yet.
   const [clientPickerIdx, setClientPickerIdx] = useState(-1);
   const [selectedClientId, setSelectedClientId] = useState(null);
+  const [salesLedgerId, setSalesLedgerId] = useState(() => editingBill?.salesLedgerId || draft?.salesLedgerId || '');
+  // 'auto': auto-settle to Cash & Bank when billed via Sales Ledger / Sales Account / Cash & Bank ledger;
+  // 'instant': always settle immediately; 'credit': keep receivable (unpaid).
+  const [settleMode, setSettleMode] = useState('auto');
   // v1.10.84 (#129) - the phone box: what is typed, and a new customer's name.
   const [phoneQuery, setPhoneQuery] = useState('');
   const [newPhoneName, setNewPhoneName] = useState('');
@@ -1683,6 +1688,11 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
     });
     getAllClients().then(clients => {
       setSavedClients(clients);
+      // Auto-select default Sales Accounts ledger on new invoices so Sales settle into Cash & Bank + Receipts automatically
+      if (!editingBill?.data && !draft?.salesLedgerId) {
+        const defaultSales = clients.find(c => ledgerTypeOf(c) === 'Sales Accounts');
+        if (defaultSales) setSalesLedgerId(prev => prev || defaultSales.id);
+      }
       // Auto-link if editing a bill with a known client
       if (client.name.trim()) {
         const match = clients.find(c => clientKey(c.name) === clientKey(client.name));
@@ -1705,6 +1715,8 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
     if (editingBill?.data) {
       const d = editingBill.data;
       setClient(d.client);
+      if (editingBill.ledgerId) setSelectedClientId(editingBill.ledgerId);
+      if (editingBill.salesLedgerId) setSalesLedgerId(editingBill.salesLedgerId);
       setItems(d.items);
       setInvoiceType(d.invoiceType || 'tax-invoice');
       if (d.customTerms !== undefined) setCustomTerms(d.customTerms);
@@ -2579,7 +2591,7 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
         clientAutoPrint: !!cli.autoPrint,
       }));
     }
-    toast(`Loaded client: ${cli.name}`, 'info');
+    toast(`Loaded ledger: ${cli.name} (${ledgerTypeOf(cli)})`, 'info');
   };
 
   // Open modal to add new client (pre-fill from current invoice fields)
@@ -2830,11 +2842,30 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
       } catch { /* non-fatal — reconciliation pass will catch it */ }
     }
     if (creditPlan?.targetEntry) seedPayments.push(creditPlan.targetEntry);
+    // Resolve ledger & Sales Account before computing payment so Commerce-logic
+    // Sales (Sales Ledger / Sales Account / Cash & Bank ledger / Cash Sale)
+    // settle into Cash & Bank immediately without a manual Receive Payment step.
+    const COMMERCE_LEDGER_TYPES = new Set(['Sales Accounts', 'Direct Incomes', 'Indirect Incomes', 'Cash-in-Hand', 'Bank Accounts']);
+    const typedGstinPre = String(client.gstin || '').trim().toUpperCase();
+    const preMatchedLedger = (selectedClientId && savedClients.find(c => c.id === selectedClientId))
+      || findSavedClient(savedClients, null, client.name)
+      || (typedGstinPre ? savedClients.find(c => String(c.gstin || '').trim().toUpperCase() === typedGstinPre) : null);
+    const salesLedgerObj = salesLedgerId ? savedClients.find(c => c.id === salesLedgerId) : null;
+    const isCommerceSale = Boolean(salesLedgerObj)
+      || (preMatchedLedger && COMMERCE_LEDGER_TYPES.has(ledgerTypeOf(preMatchedLedger)))
+      || String(client.name || '').trim().toLowerCase() === 'cash sale';
+    const autoSettleAmount = canReceiveNow
+      && !(Number(receivedNow.amount) > 0)
+      && receivableNow > 0.005
+      && (settleMode === 'instant' || (settleMode === 'auto' && (!ownBill || editingBill?._isDuplicate) && isCommerceSale))
+      ? receivableNow
+      : receivedNow.amount;
+
     // v1.10.85 (#185) - offered only on a sale that had no payments when it
     // was opened (those are shown, not changed, here). Its date is the
     // invoice date.
     const nowBase = canReceiveNow
-      ? receivedNowPayment({ id: ownNowId, amount: receivedNow.amount, mode: receivedNow.mode, date: details.invoiceDate, recordedAt: receivedPay.current?.recordedAt })
+      ? receivedNowPayment({ id: ownNowId, amount: autoSettleAmount, mode: receivedNow.mode || 'cash', date: details.invoiceDate, recordedAt: receivedPay.current?.recordedAt })
       : null;
     // v1.10.86 (#202) - its receipt takes the next number of the RCP series,
     // reserved once (the first save with the amount) and kept on re-saves.
@@ -2872,21 +2903,48 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
       ? 'overdue'
       : computedStatus;
 
-    // v1.10.86 (#202) - a typed name that is a saved client's (case and
-    // spaces aside) is that client, as if picked from the list: the bill gets
-    // their exact name, so it never starts a second ledger for them.
-    const linkedClient = !selectedClientId ? findSavedClient(savedClients, null, client.name) : null;
+    // Link to an existing ledger (by selected id, exact/normalized name, or GSTIN),
+    // or auto-create a Sundry Debtors ledger for the company so every invoice for
+    // the same company is stored in that ledger automatically.
+    const typedGstin = String(client.gstin || '').trim().toUpperCase();
+    let linkedClient = (selectedClientId && savedClients.find(c => c.id === selectedClientId))
+      || findSavedClient(savedClients, null, client.name)
+      || (typedGstin ? savedClients.find(c => String(c.gstin || '').trim().toUpperCase() === typedGstin) : null);
+    if (!linkedClient && String(client.name || '').trim() && client.name.trim().toLowerCase() !== 'cash sale') {
+      try {
+        const createdLedger = await saveClient({
+          name: client.name.trim(),
+          accountType: 'Sundry Debtors',
+          address: client.address || '',
+          city: client.city || '',
+          pin: client.pin || '',
+          state: client.state || '',
+          gstin: typedGstin,
+          country: client.country || profile?.country || 'India',
+          email: client.email || '',
+          phone: client.phone || '',
+          isSEZ: !!client.isSEZ,
+          isDeemedExport: !!client.isDeemedExport,
+          ...(client.pan ? { pan: client.pan } : {}),
+        });
+        linkedClient = createdLedger;
+        setSavedClients(prev => (prev.some(c => c.id === createdLedger.id) ? prev : [...prev, createdLedger]));
+      } catch { /* non-blocking: invoice still saves */ }
+    }
     const billClient = linkedClient && linkedClient.name !== client.name ? { ...client, name: linkedClient.name } : client;
     if (linkedClient) {
-      setSelectedClientId(linkedClient.id);
+      if (linkedClient.id !== selectedClientId) setSelectedClientId(linkedClient.id);
       if (billClient !== client) setClient(billClient);
     }
+    const salesLedgerObjOut = salesLedgerId ? savedClients.find(c => c.id === salesLedgerId) : null;
     // v1.10.87 (#230) - kept from the first save (the server keeps it too).
     const ownTime = editingBill && !editingBill._isDuplicate && !editingBill._convertToType;
     const billCreatedAt = createdAt || serverCopy?.createdAt || (ownTime ? undefined : new Date().toISOString());
     const bill = {
       id: finalInvoiceNumber,
       clientName: billClient.name,
+      ...(linkedClient?.id ? { ledgerId: linkedClient.id, ledgerType: ledgerTypeOf(linkedClient) } : {}),
+      ...(salesLedgerObjOut ? { salesLedgerId: salesLedgerObjOut.id, salesLedgerName: salesLedgerObjOut.name } : {}),
       ...(billCreatedAt ? { createdAt: billCreatedAt } : {}),
       invoiceNumber: finalInvoiceNumber,
       invoiceDate: details.invoiceDate,
@@ -5060,10 +5118,15 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
           </InvoiceCard>
           );
 
-          // Client Details
-          if (cardId === 'client') return (
-          <InvoiceCard key="client" id="client" cards={cards} title="Billed To" onSettings={() => openSettings('client')} summary={cardSummary.client}
-            help={<HelpButton title="Billed To" doc="invoices#billed-to" size={16} />}>
+          // Party / Ledger Details
+          if (cardId === 'client') {
+          const salesLedgers = savedClients.filter((c) => {
+            const t = ledgerTypeOf(c);
+            return t === 'Sales Accounts' || t === 'Direct Incomes' || t === 'Indirect Incomes';
+          });
+          return (
+          <InvoiceCard key="client" id="client" cards={cards} title="Party / Ledger Account" onSettings={() => openSettings('client')} summary={cardSummary.client}
+            help={<HelpButton title="Party Ledger" doc="invoices#billed-to" size={16} />}>
 
             {/* v1.10.24 — Client credit banner. Shows when the picked
                 client has overpayment sitting unused on prior bills;
@@ -5145,26 +5208,29 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
               )}
               <div className="form-group full-width" style={{ position: 'relative' }}>
                 <div className="label-with-toggle">
-                  <label className="form-label">Client Name</label>
-                  {/* v1.10.86 - add a client in the window any time, not only from the suggestions. */}
+                  <label className="form-label" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                    <span>Party Ledger Name</span>
+                    {savedClientNow && (
+                      <span className="erp-ledger-type-badge">{ledgerTypeOf(savedClientNow)}</span>
+                    )}
+                  </label>
                   {!readOnlyDoc && (
-                    <button title="Add a new client to your saved clients" type="button" className="btn btn-primary" data-testid="add-client-btn"
+                    <button title="Create a new ledger and choose its account type" type="button" className="btn btn-primary" data-testid="add-client-btn"
                       style={{ fontSize: '0.75rem', padding: '0.15rem 0.55rem', marginBottom: '0.4rem' }}
                       onClick={() => {
-                        // v1.10.86 (#202) - a typed name that is already a saved client is not offered as a new one.
                         if (!selectedClientId && !savedClientNow) return openAddClientModal();
                         setModalClient({ name: '', country: '' });
                         setIsEditingClient(false);
                         setShowClientModal(true);
                       }}>
-                      <UserPlus size={13} /> New client
+                      <UserPlus size={13} /> New Ledger
                     </button>
                   )}
                 </div>
                 <div style={{ display: 'flex', gap: '0.4rem' }}>
                   <input type="text" className="form-input" style={{ flex: 1 }} value={client.name} ref={clientNameRef}
                     onChange={(e) => {
-                      const { drugLicence: _dl, ...rest } = client; // the picked client's own (#277)
+                      const { drugLicence: _dl, ...rest } = client;
                       setClient({ ...rest, name: e.target.value });
                       setSelectedClientId(null);
                       setShowClientSuggestions(true);
@@ -5172,9 +5238,6 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
                     }}
                     onFocus={() => { if (savedClients.length > 0) setShowClientSuggestions(true); }}
                     onKeyDown={(e) => {
-                      // v1.10.37 — Arrow keys / Enter / Escape on the client
-                      // picker. Reported: "20 invoices/day forces mouse on
-                      // the client autocomplete." Now: keyboard-only path.
                       if (!showClientSuggestions || !filteredClients.length) return;
                       if (e.key === 'ArrowDown') {
                         e.preventDefault();
@@ -5183,10 +5246,6 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
                         e.preventDefault();
                         setClientPickerIdx(i => (i <= 0 ? filteredClients.length - 1 : i - 1));
                       } else if (e.key === 'Enter') {
-                        // Only intercept Enter when the user has actually
-                        // arrow-nav'd to a suggestion; otherwise let Enter
-                        // fall through to the form for the "Add new client"
-                        // path via openAddClientModal.
                         if (clientPickerIdx >= 0 && filteredClients[clientPickerIdx]) {
                           e.preventDefault();
                           selectSavedClient(filteredClients[clientPickerIdx]);
@@ -5195,14 +5254,13 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
                         setShowClientSuggestions(false);
                       }
                     }}
-                    placeholder="Type client name to search or add new" autoComplete="off" />
+                    placeholder="Select or type company / party ledger..." autoComplete="off" />
                   {selectedClientId && (
-                    <button type="button" className="btn-client-edit" onClick={() => openEditClientModal(savedClients.find(c => c.id === selectedClientId))} title="Edit saved client">
+                    <button type="button" className="btn-client-edit" onClick={() => openEditClientModal(savedClients.find(c => c.id === selectedClientId))} title="Alter ledger">
                       <Pencil size={14} />
                     </button>
                   )}
                 </div>
-                {/* v1.10.88 - what this client already owes (only when they owe something). */}
                 {SALES_INVOICE_TYPES.includes(invoiceType) && !showClientSuggestions && (
                   <ClientDues clientName={client.name} savedClient={savedClientNow} bills={allBillsForCredit} profile={profile}
                     excludeId={editingSaved ? editingBill.id : null} />
@@ -5212,37 +5270,71 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
                     {filteredClients.length > 0 && filteredClients.map((cli, i) => (
                       <div key={cli.id} className="client-suggestion-row"
                         style={i === clientPickerIdx ? { background: 'var(--primary-light, rgba(30,64,175,0.12))' } : undefined}>
-                        <button title={`Fill in ${cli.name} on this invoice`} type="button" className="client-suggestion-item"
+                        <button title={`Post this invoice to ledger ${cli.name}`} type="button" className="client-suggestion-item"
                           onMouseEnter={() => setClientPickerIdx(i)}
                           onClick={() => selectSavedClient(cli)}>
                           <div className="client-suggestion-main">
                             <strong>{cli.name}</strong>
+                            <span className="erp-ledger-type-badge" style={{ marginLeft: 6 }}>{ledgerTypeOf(cli)}</span>
                             {(cli.city || cli.address) && <small className="client-suggestion-addr">{cli.city || cli.address.substring(0, 30)}{!cli.city && cli.address.length > 30 ? '...' : ''}</small>}
                           </div>
                           <span>{cli.state}{cli.gstin ? ` · ${cli.gstin}` : ''}</span>
                         </button>
-                        <button type="button" className="client-suggestion-edit" onClick={() => { openEditClientModal(cli); setShowClientSuggestions(false); }} title="Edit client">
+                        <button type="button" className="client-suggestion-edit" onClick={() => { openEditClientModal(cli); setShowClientSuggestions(false); }} title="Alter ledger">
                           <Pencil size={12} />
                         </button>
                       </div>
                     ))}
                     {client.name.trim() && (
-                      <button title="Save this name as a new client" type="button" className="client-suggestion-save" onClick={openAddClientModal}>
-                        <UserPlus size={14} /> Save "{client.name.trim()}" as new client
+                      <button title="Create a new ledger with this name" type="button" className="client-suggestion-save" onClick={openAddClientModal}>
+                        <UserPlus size={14} /> Create "{client.name.trim()}" ledger
                       </button>
                     )}
                     {filteredClients.length === 0 && !client.name.trim() && (
-                      <div className="client-picker-empty">Type to search clients</div>
+                      <div className="client-picker-empty">Type to search ledgers</div>
                     )}
                   </div>
                 )}
               </div>
+              {salesLedgers.length > 0 && (
+                <div className="form-group full-width" style={{ marginTop: '-0.25rem' }}>
+                  <label className="form-label" htmlFor="sales-ledger-select">Sales / Income Ledger</label>
+                  <select id="sales-ledger-select" className="form-input" value={salesLedgerId} onChange={e => setSalesLedgerId(e.target.value)}>
+                    <option value="">Default ({salesLedgers.find(sl => ledgerTypeOf(sl) === 'Sales Accounts')?.name || 'Sales Account'})</option>
+                    {salesLedgers.map(sl => (
+                      <option key={sl.id} value={sl.id}>{sl.name} ({ledgerTypeOf(sl)})</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              {canReceiveNow && (() => {
+                const partyType = savedClientNow ? ledgerTypeOf(savedClientNow) : '';
+                const commerceAuto = Boolean(salesLedgerId)
+                  || ['Sales Accounts', 'Direct Incomes', 'Indirect Incomes', 'Cash-in-Hand', 'Bank Accounts'].includes(partyType)
+                  || String(client.name || '').trim().toLowerCase() === 'cash sale';
+                const checked = settleMode === 'instant' || (settleMode === 'auto' && commerceAuto);
+                return (
+                  <div className="form-group full-width" style={{ marginTop: '-0.25rem' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.8rem', cursor: 'pointer', color: 'var(--text-primary)' }}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => setSettleMode(e.target.checked ? 'instant' : 'credit')}
+                        style={{ width: 15, height: 15, accentColor: 'var(--primary)' }}
+                      />
+                      <span>
+                        <strong>Reflect in Cash &amp; Bank immediately</strong>
+                        <span style={{ color: 'var(--text-muted)', marginLeft: 6, fontSize: '0.74rem' }}>
+                          {checked ? 'Cash & Bank A/c Dr → Sales A/c (paid on save, no manual Receive Payment)' : 'Credit / Receivable until payment is received'}
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                );
+              })()}
             </div>
-            {/* v1.10.86 (#147) - address, city, PIN, state, GSTIN and ship-to
-                fold under the name; a saved client fills them, and the line
-                shows what is there. */}
-            <FoldSection title="More client details" testId="more-client-details"
-              help={<HelpButton title="Billed To" doc="invoices#billed-to" size={16} />}
+            <FoldSection title="More ledger details" testId="more-client-details"
+              help={<HelpButton title="Party Ledger details" doc="invoices#billed-to" size={16} />}
               summary={clientSummary || 'address, state, GSTIN, ship-to'}
               open={clientMoreOpen} onToggle={setClientMoreOpen}>
             <div className="grid grid-cols-2 gap-4">
@@ -5374,6 +5466,7 @@ export default function InvoiceGenerator({ onBack, onNew, profile: profileProp, 
             </FoldSection>
           </InvoiceCard>
           );
+          }
 
           // Line Items - v1.10.86 (#147): right under Billed To, before the invoice details
           if (cardId === 'items') return (

@@ -1,10 +1,10 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { FileText, Trash2, Plus, IndianRupee, Receipt, Edit3, TrendingUp, Search, Copy, X, CheckCircle, Clock, AlertTriangle, MessageCircle, Mail, StickyNote, Send, Package, Download, Printer, Ban, Undo2, Eye, QrCode, Upload, ClipboardList, Truck } from 'lucide-react';
+import { FileText, Trash2, Plus, IndianRupee, Receipt, Edit3, TrendingUp, Search, Copy, X, CheckCircle, Clock, AlertTriangle, MessageCircle, Mail, StickyNote, Send, Package, Download, Printer, Ban, Undo2, Eye, QrCode, Upload, ClipboardList, Truck, Wallet, Banknote, BarChart3, BookOpen, Users, Laptop, Settings as SettingsIcon } from 'lucide-react';
 import HelpButton from './HelpButton';
 import AccountPicker from './AccountPicker';
 import CurrencyIcon from './CurrencyIcon';
-import { getAllBills, saveBill, getAllProducts, applyStockChanges, getProfile, getAllClients, getStockAlertSettings, saveReceipt, deleteReceipt, getAllReceipts, reserveReceiptNo, markSavedPdfCancelled, getEnabledModules, trashBill, getTrashedBills, restoreBillFromTrash, purgeTrashedBill, syncTakenChallans } from '../store';
-import { formatCurrency, parseLocalDate, INVOICE_TYPES, getFYOptions, numberToWords, belongsToProfile, salesSign, countsAsSales, isCancelledBill, markPaidPatch, markUnpaidPatch, stockEffect, appliedStock, stockDelta, SALES_INVOICE_TYPES, localToday, amountDue, paymentStatusFor, isModuleEnabled, TDS_SECTIONS, tdsSectionsFor, findLowStock, trackedStock, billMatchesSearch, clientKey } from '../utils';
+import { getAllBills, saveBill, applyStockChanges, getProfile, getAllClients, saveReceipt, deleteReceipt, getAllReceipts, reserveReceiptNo, markSavedPdfCancelled, getEnabledModules, trashBill, getTrashedBills, restoreBillFromTrash, purgeTrashedBill, syncTakenChallans } from '../store';
+import { formatCurrency, parseLocalDate, INVOICE_TYPES, getFYOptions, numberToWords, belongsToProfile, salesSign, isCancelledBill, markPaidPatch, markUnpaidPatch, stockEffect, appliedStock, stockDelta, SALES_INVOICE_TYPES, localToday, amountDue, paymentStatusFor, isModuleEnabled, TDS_SECTIONS, tdsSectionsFor, trackedStock, billMatchesSearch, clientKey } from '../utils';
 import { billInInr, billCurrency as fxBillCurrency, baseCurrencyOf } from '../utils/fx';
 import { withClientTds, tdsEntryAllowed } from '../utils/tdsTcs';
 import { prepareEInvoices, parseIrpResponse, matchIrnEntries, downloadJson, einvoiceFileName } from '../utils/einvoice';
@@ -18,8 +18,6 @@ import BulkCsvImport from './BulkCsvImport';
 import PrintPreviewModal from './PrintPreviewModal';
 import { singleTableLines } from '../utils/invoiceFit';
 import InvoiceTrash from './InvoiceTrash';
-import SupportNudge from './SupportNudge';
-import WelcomeCard from './WelcomeCard';
 import { toast } from './Toast';
 import { confirmAction } from './ConfirmModal';
 import { useCostCentres } from './useCostCentres';
@@ -34,18 +32,11 @@ import { askPaidMode, PAID_MODES, lastPaidMode, rememberPaidMode } from './askPa
 import ReceiptForm from './ReceiptForm';
 import RemindByClient from './RemindByClient';
 import { RECEIPTS_CHANGED_EVENT } from '../utils/receiptAlloc';
-import { reorderLines } from '../utils/stock';
 import { findScannedInvoice, creditNoteDraft } from '../utils/scanReturn';
 import ScanReturnCard from './ScanReturnCard';
 import ReturnDialog from './ReturnDialog';
 import ReturnsView from './ReturnsView';
 import { returnLines, isReturnNote } from '../utils/returns';
-import { putReorderDraft } from '../utils/reorderDraft';
-// v1.10.88 - Getting started: cash and bank opening balances.
-import { getAllTransfers, getAllCashEntries } from '../store';
-import { moneyAccounts, bookLines } from '../utils/accounts';
-import { accountsWithoutOpening } from '../utils/checkBooks';
-// v1.10.86 - sort by column, Customise Dashboard, remembered and saved filters.
 import { useListSort, sortRows, readJson, writeJson, BLOCKS_KEY, normaliseLayout, takeStartScroll, DASHBOARD_FILTERS_KEY } from '../utils/listPrefs';
 import { SlidersHorizontal, Bookmark, Columns3 } from 'lucide-react';
 import FilterPopover from './FilterPopover';
@@ -242,23 +233,8 @@ const foreignReceiptFields = (input) => {
   };
 };
 
-export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConvert, onOpenProducts, onOpenPurchases, onOpenSettings, onOpenGuide, onOpenSupport, activeProfile, onOpenCashAccounts }) {
-  // v1.10.64 — requested (#55, @sangwanmail-eng): "An invoice belonging to one
-  // company should not appear under the other."
-  //
-  // Bills and the active business load independently, so filtering at load
-  // time would race — whichever arrived second would be ignored. Instead the
-  // raw list is held and the visible list derived, which stays correct when
-  // either changes, including when the user switches business from the
-  // header without a reload.
-  //
-  // Anything that cannot be attributed to a business is SHOWN, never hidden.
-  // See belongsToProfile() in utils.js for why that matters here.
+export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConvert, onOpenPurchases, onOpenSettings, onOpenGuide, activeProfile, onOpenCashAccounts, onOpenView }) {
   const [allBills, setBills] = useState([]);
-  // v1.10.86 (maintainer: "that thank you banner comes and goes on refresh") -
-  // the thank-you and support cards wait for the real invoice count; with 0
-  // while loading they flashed up and vanished.
-  const [billsLoaded, setBillsLoaded] = useState(false);
   const [profileState, setProfileState] = useState(null);
 
   // v1.10.65 — requested (#58 item 1, @sangwanmail-eng): "Dashboard should
@@ -452,7 +428,6 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
     ...Object.fromEntries(Object.entries(stats.byCurrency).map(([cur, v]) => [cur, v.unpaid])),
     ...(openingOwed > 0 ? { [baseCur]: (stats.byCurrency[baseCur]?.unpaid || 0) + openingOwed } : {}),
   };
-  const [productCount, setProductCount] = useState(null);   // null = not loaded yet
   const [guideDismissed, setGuideDismissed] = useState(() => {
     try { return localStorage.getItem('freegstbill_startedDismissed') === '1'; } catch { return false; }
   });
@@ -464,8 +439,6 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
     try { return localStorage.getItem(OPENING_SKIP_KEY) === '1'; } catch { return false; }
   });
   const openingStepOn = !!onOpenCashAccounts && isModuleEnabled('cashBook', getEnabledModules());
-  const [lowStockProducts, setLowStockProducts] = useState([]);
-  const [lowStockLevel, setLowStockLevel] = useState(5);
 
   // v1.10.4 — audit M14. getFYOptions is date-based (only changes across
   // April-1 boundary); memoize with an empty dep so we run it once per
@@ -580,7 +553,6 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
 
       // Headline totals are derived from the business-filtered list (`stats`).
       setBills(data);
-      setBillsLoaded(true);
     } catch {
       toast('Failed to load invoices', 'error');
     }
@@ -598,18 +570,6 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
     loadBills();
     getProfile().then(p => setProfileState(p)).catch(() => {});
     getAllClients().then(c => setClients(c)).catch(() => {});
-    // Pull the stock-alert config alongside products so the Dashboard's
-    // low-stock card honours the user's threshold + on/off preference.
-    Promise.all([
-      getAllProducts().catch(() => []),
-      getStockAlertSettings().catch(() => ({ enabled: true, threshold: 5 })),
-    ]).then(([prods, cfg]) => {
-      setProductCount(prods.length);
-      if (cfg?.enabled === false) { setLowStockProducts([]); return; }
-      const threshold = Number(cfg?.threshold ?? 5);
-      setLowStockLevel(threshold);
-      setLowStockProducts(findLowStock(prods, threshold)); // services and uncounted left out (#121)
-    });
   }, []);
 
   useEffect(() => {
@@ -639,10 +599,10 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
   // v1.10.86 - the rows as shown: sorted by the clicked header, if any.
   const shownBills = useMemo(() => sortRows(filtered, sort, SORT_GETTERS), [filtered, sort]);
   useEffect(() => {
-    if (!scrollToList || productCount === null) return; // wait until the blocks above have loaded
+    if (!scrollToList || !profile) return; // wait until the blocks above have loaded
     const t = setTimeout(() => { listRef.current?.scrollIntoView({ block: 'start' }); setScrollToList(false); }, 150);
     return () => clearTimeout(t);
-  }, [scrollToList, productCount]);
+  }, [scrollToList, profile]);
 
   // v1.10.67 (#66 item 12, @sangwanmail-eng) — an issued invoice is not
   // deleted: its number has to stay in the books, gapless, for GST. Cancelling
@@ -1591,17 +1551,12 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
   // flash up half-ticked; null once it is all done, so it retires itself.
   useEffect(() => {
     if (guideDismissed || !openingStepOn || openingSkipped || !profile) return undefined;
-    let live = true;
-    Promise.all([getAllTransfers().catch(() => []), getAllCashEntries().catch(() => [])]).then(([transfers, cashEntries]) => {
-      const mine = (rows) => (rows || []).filter((r) => belongsToProfile(r, profile));
-      const accounts = moneyAccounts(profile);
-      if (live) setOpeningMissing(accountsWithoutOpening(bookLines({ transfers: mine(transfers), cashEntries: mine(cashEntries) }, accounts), accounts).length);
-    });
-    return () => { live = false; };
+    setOpeningMissing(0);
+    return undefined;
   }, [guideDismissed, openingStepOn, openingSkipped, profile]);
 
   const startedSteps = useMemo(() => {
-    if (guideDismissed || productCount === null || !profile) return null;
+    if (guideDismissed || !profile) return null;
     const openingDone = openingSkipped || openingMissing === 0;
     if (openingStepOn && !openingDone && openingMissing === null) return null; // still loading
     const hasBank = !!(profile.paymentAccounts?.length || profile.upiId || profile.accountNumber);
@@ -1610,23 +1565,18 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
         title: 'Add your business details', hint: 'Name, address and GSTIN - these print on every invoice',
         cta: 'Open Settings', go: onOpenSettings },
       { key: 'invoice', done: allBills.length > 0,
-        title: 'Make your first invoice', hint: 'Client, what you sold, and the GST is worked out for you',
+        title: 'Make your first invoice', hint: 'Party ledger, items, and GST worked out automatically',
         cta: 'Start', go: onNew },
-      { key: 'products', done: productCount > 0,
-        title: 'Add your products or services', hint: 'Saves typing - pick them from a list on every invoice',
-        cta: 'Open', go: onOpenProducts },
       { key: 'bank', done: hasBank,
         title: 'Add bank details or UPI', hint: 'So clients can pay you, with a UPI QR on the invoice',
         cta: 'Open Settings', go: onOpenSettings },
-      // v1.10.88 - ticks itself once cash and every bank account has one.
       { key: 'opening', done: openingDone,
         title: 'Set your cash and bank opening balances', hint: 'What was in cash and in each bank account on the day you started',
         cta: 'Open', go: onOpenCashAccounts,
         skip: () => { try { localStorage.setItem(OPENING_SKIP_KEY, '1'); } catch { /* private mode */ } setOpeningSkipped(true); } },
-    // v1.10.83 - no products step when Products is switched off (a freelancer).
-    ].filter(s => (s.key !== 'products' || isModuleEnabled('inventory', getEnabledModules())) && (s.key !== 'opening' || openingStepOn));
+    ].filter(s => s.key !== 'opening' || openingStepOn);
     return steps.every(s => s.done) ? null : steps;
-  }, [guideDismissed, productCount, profile, allBills.length, onNew, onOpenProducts, onOpenSettings, onOpenCashAccounts, openingStepOn, openingSkipped, openingMissing]);
+  }, [guideDismissed, profile, allBills.length, onNew, onOpenSettings, onOpenCashAccounts, openingStepOn, openingSkipped, openingMissing]);
 
   return (
     <div className="dashboard-container dashboard-blocks">
@@ -1634,15 +1584,14 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
           keep their words, Lock / Customise / CSV / IRN are icons, New Invoice
           is the main button. */}
       <PageHeader
-        title="Dashboard"
-        help={{ title: 'Dashboard — how to use', doc: 'dashboard' }}
-        subtitle="Overview of your invoices"
-        meta={`${bills.length} invoice${bills.length === 1 ? '' : 's'}`}
+        title="Gateway"
+        help={{ title: 'Gateway — how to use', doc: 'dashboard' }}
+        subtitle={`${profile?.businessName?.trim() || 'Lalani Computers'} · Vouchers, receivables & books`}
+        meta={`${bills.length} voucher${bills.length === 1 ? '' : 's'}`}
         extras={blockOn('totals') && (
           <span className="card-period">
             <label htmlFor="card-period">Totals for</label>
             <select id="card-period" className="filter-select" value={cardPeriod} onChange={(e) => setCardPeriod(e.target.value)}>
-              {/* v1.10.88 (#261) - one day: today or yesterday (utils/period.js). */}
               <option value="today">Today</option>
               <option value="yesterday">Yesterday</option>
               <option value="all">All time</option>
@@ -1657,9 +1606,8 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
           </span>
         )}
         secondary={<>
-          {/* v1.10.86 - which blocks show, in what order; the screen the app opens on. */}
-          <BarButton icon={SlidersHorizontal} label="Customise Dashboard" onClick={() => setShowCustomise(true)}
-            title="Customise Dashboard: show, hide and move the blocks of this page" />
+          <BarButton icon={SlidersHorizontal} label="Customise Gateway" onClick={() => setShowCustomise(true)}
+            title="Customise Gateway: show, hide and move the blocks of this page" />
           <BarButton icon={IndianRupee} label="Receive payment" onClick={() => setShowReceiptForm(true)}
             title="Receive payment: a receipt for money from a client, for one invoice, or settled over their invoices oldest first" />
           <BulkCsvImport kind="sales" onDone={loadBills} />
@@ -1673,23 +1621,89 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
         </>}
       />
 
-      {/* v1.10.69 - a new user used to land here on "No invoices yet." and
-          nothing else. The welcome wizard does end with a list of what to do,
-          but it is shown once and then gone forever, which is no help on day
-          two. This stays until the work is actually done, ticks itself off
-          from real data rather than from "have you seen this screen", and
-          removes itself for good once everything is set up. */}
       {showCustomise && <DashboardCustomise layout={layout} onChange={setLayout} onClose={() => setShowCustomise(false)} />}
 
-      {/* v1.10.86 - each block in a wrapper whose CSS order follows Customise Dashboard. */}
-      {blockOn('welcome') && <div style={blockOrder('welcome')}>
-      {onOpenSupport && billsLoaded && <WelcomeCard invoiceCount={bills.length} onOpenSupport={onOpenSupport} />}
+      {/* Tally-style Gateway Quick Actions — 1-click access to vouchers, Money, Reports & Settings */}
+      <div className="erp-gateway-dock" role="region" aria-label="Quick ERP actions">
+        <div className="erp-gateway-dock-head">
+          <span className="erp-gateway-dock-title">Gateway of {profile?.businessName?.trim() || 'Lalani Computers'}</span>
+          <span className="erp-gateway-dock-hint">Quick vouchers &amp; ledgers · Press <kbd className="erp-kbd">Ctrl+K</kbd> to search anywhere</span>
+        </div>
+        <div className="erp-gateway-grid">
+          <button type="button" className="erp-dock-btn erp-dock-primary" onClick={onNew} title="Create a Sales Invoice, Quotation or Challan (F8)">
+            <Plus size={18} />
+            <span className="erp-dock-text"><strong>Sales Invoice</strong><small>New bill / quote</small></span>
+            <kbd className="erp-kbd">F8</kbd>
+          </button>
+          <button type="button" className="erp-dock-btn" onClick={() => setShowReceiptForm(true)} title="Record customer payment receipt (F6)">
+            <Receipt size={18} />
+            <span className="erp-dock-text"><strong>Receive Payment</strong><small>Customer receipt</small></span>
+            <kbd className="erp-kbd">F6</kbd>
+          </button>
+          {isModuleEnabled('purchases', getEnabledModules()) && (
+            <button type="button" className="erp-dock-btn" onClick={onOpenPurchases} title="Open Purchase Bills (F9)">
+              <Truck size={18} />
+              <span className="erp-dock-text"><strong>Purchases</strong><small>Purchase bills</small></span>
+              <kbd className="erp-kbd">F9</kbd>
+            </button>
+          )}
+          {onOpenView && isModuleEnabled('expenses', getEnabledModules()) && (
+            <button type="button" className="erp-dock-btn" onClick={() => onOpenView('expenses')} title="Open Expenses & Payments (F7)">
+              <Wallet size={18} />
+              <span className="erp-dock-text"><strong>Expenses</strong><small>Payments &amp; costs</small></span>
+              <kbd className="erp-kbd">F7</kbd>
+            </button>
+          )}
+          {onOpenView && isModuleEnabled('cashBook', getEnabledModules()) && (
+            <button type="button" className="erp-dock-btn" onClick={() => onOpenView('cashbook')} title="Open Cash & Bank Ledgers (F4)">
+              <Banknote size={18} />
+              <span className="erp-dock-text"><strong>Cash &amp; Bank</strong><small>Ledgers &amp; contra</small></span>
+              <kbd className="erp-kbd">F4</kbd>
+            </button>
+          )}
+          {onOpenView && (
+            <button type="button" className="erp-dock-btn" onClick={() => onOpenView('clients')} title="Open Account Ledgers & Statements (Alt+L)">
+              <Users size={18} />
+              <span className="erp-dock-text"><strong>Ledgers</strong><small>Accounts &amp; statements</small></span>
+              <kbd className="erp-kbd">Alt+L</kbd>
+            </button>
+          )}
+          {onOpenView && isModuleEnabled('reports', getEnabledModules()) && (
+            <button type="button" className="erp-dock-btn" onClick={() => onOpenView('reports')} title="Open Financial Reports: P&L, Balance Sheet, Stock (F10)">
+              <BarChart3 size={18} />
+              <span className="erp-dock-text"><strong>Reports</strong><small>P&amp;L · Balance Sheet</small></span>
+              <kbd className="erp-kbd">F10</kbd>
+            </button>
+          )}
+          {onOpenView && isModuleEnabled('gstReturns', getEnabledModules()) && (
+            <button type="button" className="erp-dock-btn" onClick={() => onOpenView('filing')} title="Open GST Returns (GSTR-1, 3B, 2B)">
+              <BookOpen size={18} />
+              <span className="erp-dock-text"><strong>GST Returns</strong><small>GSTR-1 · 3B · 2B</small></span>
+            </button>
+          )}
+          {onOpenView && isModuleEnabled('rentals', getEnabledModules()) && (
+            <button type="button" className="erp-dock-btn" onClick={() => onOpenView('rentals')} title="Open Laptop & IT Peripheral Rentals">
+              <Laptop size={18} />
+              <span className="erp-dock-text"><strong>Rentals</strong><small>Monthly rental ledger</small></span>
+            </button>
+          )}
+          <button type="button" className="erp-dock-btn" onClick={() => window.dispatchEvent(new CustomEvent('lalani:switch-mode', { detail: 'inventory' }))} title="Switch to Inventory System (Alt+I)">
+            <Package size={18} />
+            <span className="erp-dock-text"><strong>Inventory System</strong><small>Live stock &amp; products</small></span>
+            <kbd className="erp-kbd">Alt+I</kbd>
+          </button>
+          <button type="button" className="erp-dock-btn" onClick={onOpenSettings} title="Open Settings & Business Masters">
+            <SettingsIcon size={18} />
+            <span className="erp-dock-text"><strong>Settings</strong><small>Company &amp; books</small></span>
+          </button>
+        </div>
+      </div>
 
-      {startedSteps && (
+      {blockOn('welcome') && startedSteps && (
+        <div style={blockOrder('welcome')}>
         <div className="glass-panel p-6 mb-6">
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginBottom: '0.9rem' }}>
-            <span style={{ fontSize: '1.15rem' }}>👋</span>
-            <h3 className="section-title" style={{ margin: 0, flex: 1 }}>Getting started <HelpButton title="Getting started" doc="dashboard#getting-started" size={16} /></h3>
+            <h3 className="section-title" style={{ margin: 0, flex: 1 }}>Company Setup Checklist <HelpButton title="Getting started" doc="dashboard#getting-started" size={16} /></h3>
             <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
               {startedSteps.filter(s => s.done).length} of {startedSteps.length} done
             </span>
@@ -1720,18 +1734,15 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
             </div>
           ))}
           <div style={{ marginTop: '0.9rem', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-            New to this?{' '}
-            <button title="Open the 5-minute guide to getting started" type="button" onClick={onOpenGuide}
+            Need quick keys?{' '}
+            <button title="Open keyboard shortcuts" type="button" onClick={onOpenGuide}
               style={{ background: 'none', border: 0, padding: 0, font: 'inherit', color: 'var(--primary)', textDecoration: 'underline', cursor: 'pointer' }}>
-              Read the 5-minute guide
+              View Tally-style shortcuts
             </button>
           </div>
         </div>
+        </div>
       )}
-
-      </div>}
-
-      {blockOn('support') && !startedSteps && onOpenSupport && billsLoaded && <div style={blockOrder('support')}><SupportNudge invoiceCount={bills.length} salesCount={bills.filter(countsAsSales).length} onOpen={onOpenSupport} /></div>}
 
       {blockOn('overdue') && overdueBills.length > 0 && (
         <div className="overdue-banner" title="Show only the overdue invoices" onClick={() => { setStatusFilter('overdue'); }}
@@ -1816,14 +1827,6 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
         </div>
       </div>
 
-      </div>}
-
-      {/* Low stock: one line, moving only when it does not fit (LowStockTicker, below). */}
-      {blockOn('lowStock') && lowStockProducts.length > 0 && <div style={blockOrder('lowStock')}>
-        <LowStockTicker products={lowStockProducts} onOpenProducts={onOpenProducts}
-          // v1.10.85 - with purchase orders on: the low items as a draft PO on Purchases.
-          onReorder={onOpenPurchases && isModuleEnabled('purchaseOrders', getEnabledModules())
-            ? () => { putReorderDraft(reorderLines(lowStockProducts, lowStockLevel)); onOpenPurchases(); } : null} />
       </div>}
 
       {blockOn('list') && <div className="glass-panel" ref={listRef} style={{ ...blockOrder('list'), scrollMarginTop: '0.5rem' }}>
@@ -2087,7 +2090,7 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
                   {visibleColumns.date && <SortTh col="date" label="Date" sort={sort} onSort={toggleSort} />}
                   {visibleColumns.invoice && <SortTh col="invoice" label="Invoice No." sort={sort} onSort={toggleSort} />}
                   {visibleColumns.type && <SortTh col="type" label="Type" className="col-center" sort={sort} onSort={toggleSort} />}
-                  {visibleColumns.client && <SortTh col="client" label="Client" sort={sort} onSort={toggleSort} />}
+                  {visibleColumns.client && <SortTh col="client" label="Party / Ledger" sort={sort} onSort={toggleSort} />}
                   {visibleColumns.amount && <SortTh col="amount" label="Amount" sort={sort} onSort={toggleSort} />}
                   {visibleColumns.currency && <th>Currency</th>}
                   {visibleColumns.dueDate && <SortTh col="dueDate" label="Due Date" sort={sort} onSort={toggleSort} />}
@@ -2211,6 +2214,14 @@ export default function Dashboard({ onNew, onEdit, onPrint, onDuplicate, onConve
                             <button className="icon-btn icon-btn-green" onClick={() => onConvert(dispatchDraft(bill, bills, 'tax-invoice'))}
                               title="Invoice the rest (everything not yet invoiced, with its challans)" aria-label={`Invoice the rest of ${bill.invoiceNumber}`}><FileText size={15} /></button>
                           )}
+                          <button
+                            className="icon-btn icon-btn-red"
+                            onClick={() => handleDeleteInvoice(bill)}
+                            title="Delete sales invoice (moves to Trash & restores stock/receipts)"
+                            aria-label={`Delete ${bill.invoiceNumber}`}
+                          >
+                            <Trash2 size={15} />
+                          </button>
                           {/* v1.10.77 (#86) - cancelled and converted documents are read-only:
                               View and Duplicate only (Undo is in the Status column). */}
                           <ActionsMenu label={`More actions for ${bill.invoiceNumber}`} items={[

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { RefreshCw, Plus, Edit3, Trash2, Play, Pause, X, Save, PlayCircle, Printer, MessageCircle } from 'lucide-react';
-import { getAllRecurring, saveRecurring, deleteRecurring, getAllClients, getProfile, generateRecurringNow, getAllBills } from '../store';
+import { getAllRecurring, saveRecurring, deleteRecurring, getAllClients, getProfile, generateRecurringNow, getAllBills, getAllProducts } from '../store';
+import ComboInput from './ComboInput';
 // v1.10.88 - Generate all due, then Print or WhatsApp each one made.
 import { invoiceShareMessage, sendPdfOnWhatsApp } from '../utils/share';
 import { billPdfBlob, billPdfName } from '../utils/billPdf';
@@ -38,6 +39,7 @@ export default function RecurringInvoices() {
   // v1.10.65 (#58 item 3) — the business these templates belong to.
   const [ownerProfile, setOwnerProfile] = useState(null);
   const [clients, setClients] = useState([]);
+  const [products, setProducts] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState(null);
   // The whole template being edited. Saving replaces the record on the
@@ -63,8 +65,8 @@ export default function RecurringInvoices() {
 
   const load = async () => {
     try {
-      const [recs, cls, prof] = await Promise.all([
-        getAllRecurring(), getAllClients(), getProfile().catch(() => null),
+      const [recs, cls, prof, prods] = await Promise.all([
+        getAllRecurring(), getAllClients(), getProfile().catch(() => null), getAllProducts().catch(() => []),
       ]);
       setOwnerProfile(prof);
       // v1.10.65 (#58 item 3) — show only this business's records. Anything
@@ -72,6 +74,7 @@ export default function RecurringInvoices() {
       // always shown, so nothing disappears from an existing ledger.
       setTemplates((recs || []).filter(r => belongsToProfile(r, prof)));
       setClients(cls);
+      setProducts(Array.isArray(prods) ? prods : []);
     } catch {
       toast('Failed to load data', 'error');
     }
@@ -123,7 +126,25 @@ export default function RecurringInvoices() {
   const updateItem = (idx, field, value) => {
     setForm(prev => {
       const items = [...prev.items];
-      items[idx] = { ...items[idx], [field]: value };
+      let next = { ...items[idx], [field]: value };
+      if (field === 'name') {
+        const key = String(value || '').trim().toLowerCase();
+        const prod = products.find(p => String(p.name || '').trim().toLowerCase() === key);
+        if (prod) {
+          const suggestedRate = Number(prod.rentalPricePerMonth) > 0
+            ? Number(prod.rentalPricePerMonth)
+            : (Number(prod.sellingPrice ?? prod.rate) || next.rate);
+          next = {
+            ...next,
+            productId: prod.id,
+            ...(prod.extProductId ? { extProductId: prod.extProductId } : {}),
+            hsn: prod.hsn || next.hsn || '',
+            rate: suggestedRate,
+            taxPercent: Number(prod.taxPercent ?? next.taxPercent ?? 18),
+          };
+        }
+      }
+      items[idx] = next;
       return { ...prev, items };
     });
   };
@@ -411,7 +432,17 @@ export default function RecurringInvoices() {
               <div key={idx} className="line-item-row" style={{ alignItems: 'flex-end' }}>
                 <div className="line-item-field" style={{ flex: 2 }}>
                   <label className="form-label">Description</label>
-                  <input type="text" className="form-input" value={item.name} onChange={e => updateItem(idx, 'name', e.target.value)} />
+                  <ComboInput
+                    className="form-input"
+                    value={item.name}
+                    placeholder="Pick from inventory or type item..."
+                    listLabel="Inventory items"
+                    options={products.map(p => ({
+                      value: p.name,
+                      label: `${p.category ? `${p.category} · ` : ''}₹${Number(p.rentalPricePerMonth) > 0 ? `${p.rentalPricePerMonth}/mo` : (Number(p.sellingPrice ?? p.rate) || 0)} · Stock: ${p.stock ?? 0}`,
+                    }))}
+                    onChange={e => updateItem(idx, 'name', e.target.value)}
+                  />
                 </div>
                 <div className="line-item-field" style={{ width: 80 }}>
                   <label className="form-label">Qty</label>

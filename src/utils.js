@@ -2183,37 +2183,24 @@ export const isValidUpiId = (s) => /^[\w.-]+@[\w.-]+$/.test(String(s || '').trim
 // DiceCodes branding, and Lock app, which only appears once a PIN is set).
 // `section` is the part of the sidebar: 'main' (top) or 'bottom'.
 export const MENU_ITEMS = [
-  // v1.10.88 - the menu says what the screen holds (the id stays 'dashboard';
-  // the page itself and the window title still say Dashboard).
-  { id: 'dashboard', label: 'Dashboard', module: 'dashboard', core: true, section: 'main', help: 'Your invoices, sales, dues and shortcuts at a glance.' },
-  { id: 'new', label: 'New invoice', module: 'invoicing', core: true, section: 'main', help: 'Tax invoices, quotations, credit notes and challans.' },
-  { id: 'clients', label: 'Clients', module: 'clients', core: true, section: 'main', help: 'The people and businesses you bill.' },
-  // v1.10.86 - listed in the order of the default menu groups
-  // (utils/menuGroups.js): Sales, Stock & buying, Money & reports.
-  { id: 'receipts', label: 'Receipts', module: 'receipts', section: 'main', help: 'Payment receipts for money you receive.' },
-  { id: 'recurring', label: 'Recurring', module: 'recurring', section: 'main', help: 'Invoices that repeat every week, month or year.' },
-  { id: 'inventory', label: 'Products', module: 'inventory', section: 'main', help: 'Your product and service list, with stock.' },
-  { id: 'purchases', label: 'Purchases', module: 'purchases', section: 'main', help: 'Bills from your suppliers, for stock and input tax credit.' },
-  // v1.10.88 - opens Purchases on its Suppliers tab. It shares the Purchases
-  // switch (the Features list has one switch per module), so it shows when
-  // Purchases is on.
-  { id: 'suppliers', label: 'Suppliers', module: 'purchases', section: 'main', help: 'Your saved suppliers, their bills and what you owe them. Shown when Purchases is on.' },
-  // v1.10.88 - in Money & reports now (utils/menuGroups.js), before Cash & bank.
-  { id: 'expenses', label: 'Expenses', module: 'expenses', section: 'main', help: 'Rent, salaries and other running costs.' },
-  { id: 'cashbook', label: 'Cash & bank', module: 'cashBook', section: 'main', help: 'Cash in hand and bank accounts: cash in and out, money moved to and from the bank, and the ledger of each account.' },
-  { id: 'reports', label: 'Reports', module: 'reports', section: 'main', help: 'Sales, profit and loss, dues and stock reports.' },
-  { id: 'filing', label: 'GST returns', module: 'gstReturns', section: 'main', indiaOnly: true, help: 'GSTR-1 and GSTR-3B files, with a filing guide.' },
-  { id: 'incometax', label: 'Income tax', module: 'incomeTax', section: 'main', indiaOnly: true, help: 'Old vs new regime calculator and bank statement import.' },
-  { id: 'guide', label: 'User guide', module: 'guide', section: 'top', help: 'In the gear menu at the top right: the online help and the keyboard shortcuts.' },
+  { id: 'dashboard', label: 'Gateway', module: 'dashboard', core: true, section: 'main', help: 'Lalani Computers gateway: invoices, sales totals, dues and quick vouchers at a glance.' },
+  { id: 'new', label: 'Sales Invoice', module: 'invoicing', core: true, section: 'main', help: 'Tax invoices, quotations, sales orders, credit notes and delivery challans.' },
+  { id: 'clients', label: 'Ledgers', module: 'clients', core: true, section: 'main', help: 'Account ledgers (Sundry Debtors, Sundry Creditors, Sales, Expenses, Bank) and Tally-style voucher statements.' },
+  { id: 'receipts', label: 'Receipts', module: 'receipts', section: 'main', help: 'Payment receipt vouchers for money received from customers.' },
+  { id: 'rentals', label: 'Rentals', module: 'rentals', section: 'main', help: 'Laptop & IT peripheral rentals: customer contracts, monthly billing schedule & received receipts.' },
+  { id: 'purchases', label: 'Purchases', module: 'purchases', section: 'main', help: 'Purchase bills and input tax credit.' },
+  { id: 'expenses', label: 'Expenses', module: 'expenses', section: 'main', help: 'Rent, salaries, utilities and operating expenses.' },
+  { id: 'cashbook', label: 'Cash & Bank', module: 'cashBook', section: 'main', help: 'Cash in hand, bank accounts, contra transfers and bank statement matching.' },
+  { id: 'reports', label: 'Reports', module: 'reports', section: 'main', help: 'Profit & Loss, Balance Sheet, Cash Flow, Party Outstanding and Stock reports.' },
+  { id: 'filing', label: 'GST Returns', module: 'gstReturns', section: 'main', indiaOnly: true, help: 'GSTR-1, GSTR-3B JSON exports and GSTR-2B reconciliation.' },
+  { id: 'incometax', label: 'Income Tax', module: 'incomeTax', section: 'main', indiaOnly: true, help: 'Old vs new regime calculator, TDS/TCS and advance tax summary.' },
+  { id: 'guide', label: 'Shortcuts & Help', module: 'guide', section: 'top', help: 'In the gear menu at the top right: keyboard shortcuts and reference.' },
   { id: 'notifications', label: 'Notifications', module: 'notifications', section: 'top', help: 'The bell at the top right: overdue invoices, GST due dates and low stock.' },
-  // v1.10.86 - pair a phone or tablet (QR code) from any screen.
-  { id: 'phone', label: 'Pair a phone', module: 'phoneButton', section: 'top', help: 'In the gear menu: the QR code to use the app on a phone or tablet on the same Wi-Fi.' },
-  { id: 'offline', label: 'Offline mode', module: 'offlineButton', section: 'top', help: 'In the gear menu: turn Offline mode on or off, and see what changes.' },
+  { id: 'phone', label: 'Pair a phone', module: 'phoneButton', section: 'top', help: 'In the gear menu: the QR code to use Lalani ERP on a phone or tablet on the same Wi-Fi.' },
+  { id: 'offline', label: 'Offline mode', module: 'offlineButton', section: 'top', help: 'In the gear menu: turn Offline mode on or off.' },
   { id: 'darkMode', label: 'Dark mode', module: 'darkMode', section: 'top', help: 'In the gear menu: light or dark screens.' },
-  { id: 'support', label: 'Support & About', module: null, section: 'bottom', help: 'Who makes this app, version and how to get help.' },
-  // v1.10.86 - Control Panel moved into Settings (App & updates, Data & Backups).
-  // A saved order or hidden list naming 'controlpanel' still loads: unknown ids are ignored.
-  { id: 'settings', label: 'Settings', module: null, section: 'bottom', help: 'Always here, so you can turn things back on.' },
+  { id: 'support', label: 'About Lalani ERP', module: null, section: 'bottom', help: 'System info, Tally-style keyboard shortcuts and diagnostics.' },
+  { id: 'settings', label: 'Settings', module: null, section: 'bottom', help: 'Business profile, invoice format, tax rates, backups and security.' },
 ];
 
 export const FEATURE_GROUPS = [
@@ -2260,20 +2247,6 @@ export const FEATURE_GROUPS = [
       // v1.10.83 (#112) - a tab on the Purchases screen; off until wanted.
       { id: 'purchaseOrders', label: 'Purchase orders', help: 'Send orders to suppliers and turn them into bills when goods arrive.', defaultOn: false },
       { id: 'gstr2b', label: 'GSTR-2B matching', help: 'Match your purchase bills with GSTR-2B (a tab on GST returns).', defaultOn: true, indiaOnly: true },
-    ],
-  },
-  {
-    id: 'products',
-    label: 'Products screen',
-    modules: [
-      // v1.10.83 (#115) - off by default: most shops buy and sell, they do not make.
-      { id: 'manufacturing', label: 'Manufacturing (bill of materials)', help: 'Say what goes into a product, then "Make" it to move the stock.', defaultOn: false },
-      // v1.10.85 (#137, #158) - on by default (nothing shows until a product
-      // has a barcode, except the box in the product form); a business type
-      // turns it on only for retail, wholesale and manufacturing.
-      { id: 'barcodes', label: 'Barcodes', help: 'A barcode on each product, a Scan barcode box on New Invoice for a USB scanner, and barcode labels to print from Products or a purchase bill.', defaultOn: true },
-      // v1.10.88 (#229, #192) - for medicine businesses; off until wanted (utils/batches.js).
-      { id: 'batches', label: 'Batch and expiry', help: 'For medicine businesses: a product can track batches. Purchase bills take the batch no. and expiry, invoices pick a batch (the one expiring first), Products shows stock by batch, and the bell reminds you before stock expires.', defaultOn: false },
     ],
   },
   {

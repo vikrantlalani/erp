@@ -191,11 +191,16 @@ export default function ReceiptVoucher() {
             <div className="receipt-row"><span className="receipt-label">Receipt No:</span><span className="receipt-value">{previewReceipt.receiptNo}</span></div>
             <div className="receipt-row"><span className="receipt-label">Date:</span><span className="receipt-value">{new Date(previewReceipt.date).toLocaleDateString('en-IN')}</span></div>
             <div className="receipt-row"><span className="receipt-label">Received From:</span><span className="receipt-value">{previewReceipt.clientName}</span></div>
-            {/* v1.10.74 - the address was saved but never printed. */}
+            {previewReceipt.clientPhone && <div className="receipt-row"><span className="receipt-label">Phone:</span><span className="receipt-value">{previewReceipt.clientPhone}</span></div>}
             {previewReceipt.clientAddress && <div className="receipt-row"><span className="receipt-label">Address:</span><span className="receipt-value">{previewReceipt.clientAddress}</span></div>}
+            {previewReceipt.clientGstin && <div className="receipt-row"><span className="receipt-label">Customer GSTIN:</span><span className="receipt-value">{previewReceipt.clientGstin}</span></div>}
+            {(previewReceipt.isRentalReceipt || previewReceipt.ledgerName) && (
+              <div className="receipt-row"><span className="receipt-label">Account Credited:</span><span className="receipt-value">{previewReceipt.ledgerName || 'Rental Account'} (Cash &amp; Bank Dr to Rental Cr)</span></div>
+            )}
+            {previewReceipt.rentalItems && <div className="receipt-row"><span className="receipt-label">Rented Hardware:</span><span className="receipt-value">{previewReceipt.rentalItems}</span></div>}
             <div className="receipt-row"><span className="receipt-label">Payment Mode:</span><span className="receipt-value">{previewReceipt.paymentMode}</span></div>
             {previewReceipt.referenceNo && <div className="receipt-row"><span className="receipt-label">Reference No:</span><span className="receipt-value">{previewReceipt.referenceNo}</span></div>}
-            {receiptInvoices(previewReceipt) && <div className="receipt-row"><span className="receipt-label">Against Invoice:</span><span className="receipt-value">{receiptInvoices(previewReceipt)}</span></div>}
+            {receiptInvoices(previewReceipt) && <div className="receipt-row"><span className="receipt-label">{previewReceipt.isRentalReceipt ? 'Contract / Month Ref:' : 'Against Invoice:'}</span><span className="receipt-value">{receiptInvoices(previewReceipt)}</span></div>}
             <div className="receipt-amount">{formatCurrency(previewReceipt.amount)}</div>
             <p className="receipt-words">{numberToWords(previewReceipt.amount)}</p>
             {previewReceipt.note && <p style={{ fontSize: '0.85rem', color: '#64748b' }}>Note: {previewReceipt.note}</p>}
@@ -244,7 +249,15 @@ export default function ReceiptVoucher() {
                   <tr key={rcp.id}>
                     <td className="text-muted">{rcp.date ? new Date(rcp.date).toLocaleDateString('en-IN') : ''}</td>
                     <td><span className="invoice-badge">{rcp.receiptNo}</span></td>
-                    <td className="font-medium">{rcp.clientName}</td>
+                    <td className="font-medium">
+                      <div>{rcp.clientName}</div>
+                      {(rcp.isRentalReceipt || rcp.clientPhone || rcp.clientAddress || rcp.rentalItems) && (
+                        <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                          {rcp.isRentalReceipt && <span className="type-badge" style={{ marginRight: 6, fontSize: '0.68rem', color: '#059669' }}>Rental A/c (Cr)</span>}
+                          {[rcp.clientPhone, rcp.rentalItems, rcp.clientAddress].filter(Boolean).join(' · ')}
+                        </div>
+                      )}
+                    </td>
                     <td className="text-muted">{receiptInvoices(rcp) || '-'}</td>
                     <td style={{ textAlign: 'right' }} className="font-bold">{formatCurrency(rcp.amount)}</td>
                     <td className="text-muted">{rcp.paymentMode}</td>

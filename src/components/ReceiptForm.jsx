@@ -28,7 +28,12 @@ const emptyForm = {
   date: '',
   receiptNo: '',
   clientName: '',
+  clientPhone: '',
   clientAddress: '',
+  clientGstin: '',
+  rentalItems: '',
+  ledgerName: '',
+  isRentalReceipt: false,
   amount: '',
   paymentMode: 'Bank Transfer',
   referenceNo: '',
@@ -47,7 +52,12 @@ const formOf = (rcp) => ({
   date: rcp.date || localToday(),
   receiptNo: rcp.receiptNo || '',
   clientName: rcp.clientName || '',
+  clientPhone: rcp.clientPhone || '',
   clientAddress: rcp.clientAddress || '',
+  clientGstin: rcp.clientGstin || '',
+  rentalItems: rcp.rentalItems || '',
+  ledgerName: rcp.ledgerName || (rcp.isRentalReceipt ? 'Rental Account' : ''),
+  isRentalReceipt: !!rcp.isRentalReceipt,
   amount: String(rcp.amount ?? ''),
   // v1.10.86 (#202) - a receipt made from a Dashboard payment keeps the
   // mode as a code (bank-transfer): shown and saved by its name.
@@ -172,19 +182,20 @@ export default function ReceiptForm({ receipt = null, clientName = '', onClose, 
   // v1.10.74 - nor on quotes, challans or credit notes: real sales only.
   // v1.10.86 - once the client is one with unpaid invoices, only theirs.
   const unpaidAll = bills.filter((b) => b.status !== 'paid' && countsAsSales(b));
+  const isRental = !!form.isRentalReceipt;
   const formClient = clientKey(form.clientName);
   const unpaidOfClient = formClient ? unpaidAll.filter((b) => clientKey(b.clientName) === formClient) : [];
   const unpaidBills = unpaidOfClient.length ? unpaidOfClient : unpaidAll;
 
   // v1.10.88 - Settle oldest first: what the client owes, without this receipt.
   const isThis = isReceiptsPayment({ id: editingId, receiptNo: receipt?.receiptNo });
-  const dues = clientDues(bills, form.clientName, isThis, baseCurrencyOf(profile));
-  const savedClient = formClient ? clients.find((c) => clientKey(c.name) === formClient) : null;
+  const dues = isRental ? [] : clientDues(bills, form.clientName, isThis, baseCurrencyOf(profile));
+  const savedClient = !isRental && formClient ? clients.find((c) => clientKey(c.name) === formClient) : null;
   const openingLeft = savedClient
     ? Math.max(0, openingDue(savedClient, bills.map((b) => ({ ...b, payments: (b.payments || []).filter((p) => !isThis(p)) })),
       receipts.filter((r) => r.id !== editingId), profile).due)
     : 0;
-  const canSettle = !form.againstInvoice.trim() && (dues.length > 0 || openingLeft > 0.005);
+  const canSettle = !isRental && !form.againstInvoice.trim() && (dues.length > 0 || openingLeft > 0.005);
   const settleOn = canSettle && form.settle;
   const plan = settleOn ? settleOldestFirst(parseFloat(form.amount) || 0, dues, openingLeft) : null;
   const totalDue = r2(openingLeft + dues.reduce((s, d) => s + d.due, 0));
@@ -252,6 +263,8 @@ export default function ReceiptForm({ receipt = null, clientName = '', onClose, 
         ...fields,
         receiptNo,
         amount: paidAmount,
+        ledgerName: form.isRentalReceipt ? 'Rental Account' : (fields.ledgerName || ''),
+        isRentalReceipt: !!form.isRentalReceipt,
         ownerGstin: existing ? (existing.ownerGstin || '') : (profile?.gstin || ''),
         ownerName: existing ? (existing.ownerName || '') : (profile?.businessName || ''),
         // v1.10.88 - Settle oldest first: the part on each invoice.
@@ -334,8 +347,34 @@ export default function ReceiptForm({ receipt = null, clientName = '', onClose, 
           <HelpButton title={editingId ? 'Edit Payment Receipt' : 'New Payment Receipt'} doc={editingId ? 'receipts#edit-receipt' : 'receipts#new-receipt'} size={16} />
         </h3>
 
+        {/* Receipt type switcher: Client Receipt vs Rental Receipt (Cash & Bank Dr to Rental Account Cr) */}
+        <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.85rem', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={`btn ${!isRental ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
+            onClick={() => setForm((p) => ({ ...p, isRentalReceipt: false, ledgerName: '' }))}
+          >
+            Sales / Party Receipt
+          </button>
+          <button
+            type="button"
+            className={`btn ${isRental ? 'btn-primary' : 'btn-secondary'}`}
+            style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
+            onClick={() => setForm((p) => ({ ...p, isRentalReceipt: true, ledgerName: 'Rental Account', paymentMode: 'Cash' in p ? p.paymentMode : 'Bank Transfer' }))}
+          >
+            Rental Receipt (Cash &amp; Bank Dr → Rental Cr)
+          </button>
+        </div>
+
+        {isRental && (
+          <div className="notice notice-info" style={{ marginBottom: '0.85rem', fontSize: '0.8rem', padding: '0.55rem 0.75rem' }}>
+            Credits <strong>Rental Account</strong> automatically — no customer ledger required. Enter customer details below to show on the receipt &amp; print.
+          </div>
+        )}
+
         {/* Quick select from unpaid invoices */}
-        {unpaidBills.length > 0 && !form.againstInvoice && !settleOn && (
+        {!isRental && unpaidBills.length > 0 && !form.againstInvoice && !settleOn && (
           <div style={{ marginBottom: '1rem' }}>
             <label className="form-label">Quick Select — Unpaid Invoices<HelpButton title="Quick Select — Unpaid Invoices" doc="receipts#quick-select" size={14} /></label>
             {/* v1.10.57 (#44 item 2) — the class that scrolls is
@@ -370,10 +409,37 @@ export default function ReceiptForm({ receipt = null, clientName = '', onClose, 
             <input id="receipt-date" type="date" className="form-input" value={form.date} onChange={(e) => updateField('date', e.target.value)} />
           </div>
           <div className="form-group" style={{ gridColumn: 'span 2' }}>
-            <label className="form-label" htmlFor="receipt-client">Received From (Client Name) *</label>
-            <ComboInput id="receipt-client" type="text" className="form-input" options={[...new Set(clients.map((c) => String(c.name || '').trim()).filter(Boolean))].sort()} listLabel="Clients" placeholder="Start typing a client name"
-              value={form.clientName} onChange={(e) => updateField('clientName', e.target.value)} />
+            <label className="form-label" htmlFor="receipt-client">
+              {isRental ? 'Rental Customer Name * (No ledger created)' : 'Received From (Client Name) *'}
+            </label>
+            {isRental ? (
+              <input id="receipt-client" type="text" className="form-input" placeholder="e.g. Aarav Mehta"
+                value={form.clientName} onChange={(e) => updateField('clientName', e.target.value)} />
+            ) : (
+              <ComboInput id="receipt-client" type="text" className="form-input" options={[...new Set(clients.map((c) => String(c.name || '').trim()).filter(Boolean))].sort()} listLabel="Clients" placeholder="Start typing a client name"
+                value={form.clientName} onChange={(e) => updateField('clientName', e.target.value)} />
+            )}
           </div>
+          {isRental && (
+            <>
+              <div className="form-group">
+                <label className="form-label" htmlFor="receipt-phone">Customer Phone</label>
+                <input id="receipt-phone" type="text" className="form-input" value={form.clientPhone} onChange={(e) => updateField('clientPhone', e.target.value)} placeholder="98XXXXXXXX" />
+              </div>
+              <div className="form-group">
+                <label className="form-label" htmlFor="receipt-gstin">Customer GSTIN (optional)</label>
+                <input id="receipt-gstin" type="text" className="form-input" value={form.clientGstin} onChange={(e) => updateField('clientGstin', e.target.value)} placeholder="GSTIN" maxLength={15} />
+              </div>
+              <div className="form-group" style={{ gridColumn: 'span 2' }}>
+                <label className="form-label" htmlFor="receipt-address">Customer Address</label>
+                <input id="receipt-address" type="text" className="form-input" value={form.clientAddress} onChange={(e) => updateField('clientAddress', e.target.value)} placeholder="Full address printed on receipt" />
+              </div>
+              <div className="form-group" style={{ gridColumn: 'span 2' }}>
+                <label className="form-label" htmlFor="receipt-items">Rented Hardware / Items</label>
+                <input id="receipt-items" type="text" className="form-input" value={form.rentalItems} onChange={(e) => updateField('rentalItems', e.target.value)} placeholder="e.g. MacBook M3 Pro ×1 (Monthly Rental)" />
+              </div>
+            </>
+          )}
           <div className="form-group">
             <label className="form-label" htmlFor="receipt-amount">Amount *</label>
             <input id="receipt-amount" type="number" className="form-input" value={form.amount} onChange={(e) => updateField('amount', e.target.value)} min="0" />

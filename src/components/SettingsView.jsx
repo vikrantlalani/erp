@@ -13,7 +13,7 @@ import { normaliseLutArn, isLikelyLutArn, lutFyOptions, fyOf } from '../utils/lu
 // `new Image()` inside handleImageUpload was trying to construct a
 // React icon. Aliased to `ImageIcon` so `new Image()` resolves to
 // the browser primitive again.
-import { Save, Upload, Download, Plus, Trash2, Edit3, Image as ImageIcon, PenTool, Cloud, CloudOff, Building2, Lock, Search, Eye } from 'lucide-react';
+import { Save, Upload, Download, Plus, Trash2, Edit3, Image as ImageIcon, PenTool, Cloud, CloudOff, Building2, Lock, Search, Eye, FileText, Printer, Sliders, Shield, Database, Palette, RefreshCw } from 'lucide-react';
 import { initGoogleDrive, isConnected, disconnect } from '../services/googleDrive';
 import { toast } from './Toast';
 import { record as recordHappyMoment } from '../utils/happyMoments';
@@ -54,6 +54,17 @@ import { markBackupCopied } from '../utils/backupReminder';
 // v1.10.83 - the ? button opens the guide for the tab that is open.
 // Each card inside a tab has its own ? next to its title too. The docs build
 // (docs-site/build.mjs) checks that every one of these exists.
+const SETTINGS_TAB_ICONS = {
+  'tab-company': Building2,
+  'tab-invoices': FileText,
+  'tab-print': Printer,
+  'tab-features': Sliders,
+  'tab-privacy': Shield,
+  'tab-data': Database,
+  'tab-look': Palette,
+  'tab-updates': RefreshCw,
+};
+
 const SETTINGS_TAB_DOCS = {
   'section-biztype': 'settings#business-type',
   'section-company': 'settings#company-details', 'section-profiles': 'settings#business-profiles',
@@ -67,9 +78,9 @@ const SETTINGS_TAB_DOCS = {
 
 export default function SettingsView({ onSaved, onOpenTrash }) {
   const [profile, setProfile] = useState({
-    businessName: '', address: '', state: '', gstin: '', pan: '',
+    businessName: 'Lalani Computers', address: '', state: '', gstin: '', pan: '',
     email: '', phone: '', bankName: '', accountNumber: '', ifsc: '',
-    logo: '', logoHeight: 48, signature: '', signatureHeight: 60, stamp: '', stampHeight: 70, upiId: '', googleClientId: '', googleDriveFolder: 'GST Billing Invoices',
+    logo: '', logoHeight: 48, signature: '', signatureHeight: 60, stamp: '', stampHeight: 70, upiId: '', googleClientId: '', googleDriveFolder: 'Lalani ERP Backups',
   });
   // v1.10.83 - Settings is tabbed: each tab shows only its own page (asked
   // for: "instead of bigger setting pages it should load as tab pages").
@@ -583,7 +594,7 @@ export default function SettingsView({ onSaved, onOpenTrash }) {
   const runExport = async () => {
     try {
       const json = await exportAllData(exportSel);
-      const fileName = `freegstbill-backup-${new Date().toISOString().split('T')[0]}.json`;
+      const fileName = `lalani-erp-backup-${new Date().toISOString().split('T')[0]}.json`;
 
       // Local download (always)
       const blob = new Blob([json], { type: 'application/json' });
@@ -602,7 +613,7 @@ export default function SettingsView({ onSaved, onOpenTrash }) {
           const ok = await ensureToken(profile.googleClientId);
           if (!ok) { toast('Drive auth failed — backup downloaded locally only', 'warning'); }
           else {
-            const folderName = (profile.googleDriveFolder || 'GST Billing Invoices') + ' - Backups';
+            const folderName = (profile.googleDriveFolder || 'Lalani ERP Backups') + ' - Backups';
             const folderId = await findOrCreateFolder(folderName);
             const result = await uploadJSON(fileName, json, folderId);
             toast(`Saved to Drive — ${result.name}`, 'success');
@@ -941,10 +952,11 @@ export default function SettingsView({ onSaved, onOpenTrash }) {
           )}
         </div>
         <nav className="settings-jumpnav" aria-label="Settings sections" style={{
-          display: 'flex', gap: '0.3rem', flexWrap: 'wrap', alignItems: 'center',
+          display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center',
         }}>
           {SETTINGS_TABS.map(([id, label]) => {
             const active = activeSection === id;
+            const TabIcon = SETTINGS_TAB_ICONS[id];
             return (
               <a key={id} href={`#${id}`} title={`Show the ${label} settings`}
                 aria-current={active ? 'page' : undefined}
@@ -953,34 +965,9 @@ export default function SettingsView({ onSaved, onOpenTrash }) {
                   setActiveSection(id);
                   window.scrollTo({ top: 0 });
                 }}
-                style={{
-                  fontSize: '0.76rem',
-                  fontWeight: active ? 700 : 600,
-                  padding: '0.38rem 0.8rem',
-                  borderRadius: 999,
-                  background: active
-                    ? 'linear-gradient(135deg, var(--primary), var(--primary-darker))'
-                    : 'var(--bg-secondary)',
-                  color: active ? '#fff' : 'var(--text)',
-                  textDecoration: 'none',
-                  border: active ? '1px solid transparent' : '1px solid var(--border)',
-                  transition: 'all 0.18s ease',
-                  whiteSpace: 'nowrap',
-                  boxShadow: active ? '0 4px 12px rgba(var(--primary-rgb), 0.4)' : 'none',
-                }}
-                onMouseEnter={(e) => {
-                  if (!active) {
-                    e.currentTarget.style.background = 'var(--primary-light, rgba(30,64,175,0.08))';
-                    e.currentTarget.style.transform = 'translateY(-1px)';
-                  }
-                }}
-                onMouseLeave={(e) => {
-                  if (!active) {
-                    e.currentTarget.style.background = 'var(--bg-secondary)';
-                    e.currentTarget.style.transform = 'translateY(0)';
-                  }
-                }}>
-                {label}
+                className={`erp-settings-tab${active ? ' active' : ''}`}>
+                {TabIcon && <TabIcon size={14} aria-hidden="true" />}
+                <span>{label}</span>
               </a>
             );
           })}

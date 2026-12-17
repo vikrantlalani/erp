@@ -15,14 +15,14 @@ export default function QuickAdd({ open, profile, onClose }) {
   if (open?.kind === 'receipt') return <ReceiptForm clientName={open.clientName || ''} onClose={onClose} />;
   if (open?.kind !== 'client') return null;
   const save = async (formData) => {
-    if (!String(formData.name || '').trim()) { toast('Client name is required', 'warning'); return; }
+    if (!String(formData.name || '').trim()) { toast('Ledger name is required', 'warning'); return; }
     try {
       await saveClient({ ...formData });
-      toast('Client added', 'success');
+      toast('Ledger created', 'success');
       window.dispatchEvent(new Event(CLIENTS_CHANGED_EVENT));
       onClose();
     } catch {
-      toast('Failed to save client', 'error');
+      toast('Failed to save ledger', 'error');
     }
   };
   return <ClientModal show onClose={onClose} onSave={save} client={null} isEditing={false} defaultCountry={profile?.country} businessKey={businessKeyOf(profile || {})} />;

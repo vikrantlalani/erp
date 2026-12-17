@@ -5,6 +5,7 @@ import { fyStartDate, openingFields } from '../utils/clientLedger';
 import { getRegionMode, activePriceLevels, getEnabledModules } from '../store';
 import { PriceLevelSelect } from './PriceLevelFields';
 import HelpButton from './HelpButton';
+import { LEDGER_ACCOUNT_GROUPS, ledgerGroupMeta, ledgerTypeOf } from '../utils/ledgerTypes';
 
 // v1.10.88 - how many of the less-used fields (under "Advanced options") are set.
 const advancedCount = (f) => [f.isSEZ, f.isDeemedExport, Number(f.creditLimit) > 0, Number(f.creditDays) > 0, f.priceLevel,
@@ -15,22 +16,15 @@ export default function ClientModal({ show, onClose, onSave, client, isEditing, 
   // Country defaults: explicit prop (active business profile) → browser locale → 'India'.
   const fallbackCountry = defaultCountry || detectCountryFromBrowser();
   const emptyForm = {
-    name: '', address: '', city: '', pin: '', state: '', gstin: '', email: '', phone: '', pan: '', drugLicence: '',
+    name: '', alias: '', accountType: 'Sundry Debtors',
+    address: '', city: '', pin: '', state: '', gstin: '', email: '', phone: '', pan: '', drugLicence: '',
     country: fallbackCountry, isSEZ: false, isDeemedExport: false,
-    // v1.9.1 — per-client print preferences. When set, they auto-populate
-    // invoiceOptions when the user creates a new invoice for this client.
-    // Left blank = use app-wide defaults.
-    preferredPaperSize: '',   // '' | 'a4' | 'a5' | 'thermal80' | ...
-    preferredCurrency: '',    // '' | 'INR' | 'USD' | ...
-    autoPrint: false,          // per-client auto-print override
-    // v1.10.85 - optional: a warning on New Invoice above this outstanding,
-    // and the price level (Settings -> Features -> Price levels).
+    preferredPaperSize: '',
+    preferredCurrency: '',
+    autoPrint: false,
     creditLimit: '',
     priceLevel: '',
-    // v1.10.88 - optional: a new invoice for them is due this many days after its date.
     creditDays: '',
-    // v1.10.86 (#214) - optional: what they owed you (or paid in advance)
-    // when you started; as on 1 April of this financial year unless changed.
     openingBalance: '',
     openingBalanceDate: fyStartDate(localToday()),
     openingBalanceType: 'receivable',
@@ -38,13 +32,14 @@ export default function ClientModal({ show, onClose, onSave, client, isEditing, 
   };
   const [form, setForm] = useState({ ...emptyForm });
   const [taxIdWarning, setTaxIdWarning] = useState('');
-  // v1.10.88 - closed for a new client; open when editing one that has any of them set.
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   useEffect(() => {
     if (show && client) {
+      const type = ledgerTypeOf(client);
       setForm({
-        name: client.name || '', address: client.address || '', city: client.city || '',
+        name: client.name || '', alias: client.alias || '', accountType: type,
+        address: client.address || '', city: client.city || '',
         pin: client.pin || '', state: client.state || '', gstin: client.gstin || '',
         email: client.email || '', phone: client.phone || '', country: client.country || fallbackCountry,
         pan: client.pan || '', drugLicence: client.drugLicence || '',
@@ -104,22 +99,51 @@ export default function ClientModal({ show, onClose, onSave, client, isEditing, 
     if (!form.name.trim()) return;
     const limit = Number(form.creditLimit);
     const days = Math.floor(Number(form.creditDays));
-    onSave({ ...form, creditLimit: Number.isFinite(limit) && limit > 0 ? Math.round(limit * 100) / 100 : '',
-      creditDays: days > 0 ? Math.min(days, 365) : '', ...openingFields(form, businessKey, localToday()) });
+    onSave({
+      ...form,
+      accountType: form.accountType || 'Sundry Debtors',
+      alias: String(form.alias || '').trim(),
+      creditLimit: Number.isFinite(limit) && limit > 0 ? Math.round(limit * 100) / 100 : '',
+      creditDays: days > 0 ? Math.min(days, 365) : '',
+      ...openingFields(form, businessKey, localToday()),
+    });
   };
   const levels = activePriceLevels();
+  const groupMeta = ledgerGroupMeta(form.accountType);
 
   return (
     <div className="modal-overlay">
-      <div className="modal-content" style={{ maxWidth: '520px' }}>
+      <div className="modal-content" style={{ maxWidth: '580px' }}>
         <div className="flex justify-between items-center mb-4">
-          <h3 className="section-title" style={{ margin: 0 }}>{isEditing ? 'Edit Client' : 'Add New Client'} <HelpButton title="Adding and editing a client" doc="clients#client-form" size={16} /></h3>
+          <h3 className="section-title" style={{ margin: 0 }}>{isEditing ? 'Alter Ledger' : 'Create Ledger'} <HelpButton title="Creating and altering a ledger" doc="clients#client-form" size={16} /></h3>
           <button type="button" className="icon-btn" onClick={onClose} title="Close"><X size={18} /></button>
         </div>
         <div className="grid grid-cols-2 gap-4">
+          <div className="form-group">
+            <label className="form-label">Ledger Name *</label>
+            <input type="text" className="form-input" value={form.name} onChange={e => setForm(prev => ({ ...prev, name: e.target.value }))} placeholder="e.g. Acme Computers Pvt Ltd" autoFocus />
+          </div>
+          <div className="form-group">
+            <label className="form-label" htmlFor="ledger-account-type">Under (Account Type) *</label>
+            <select id="ledger-account-type" className="form-input" value={form.accountType}
+              onChange={e => {
+                const nextType = e.target.value;
+                const nextMeta = ledgerGroupMeta(nextType);
+                setForm(prev => ({
+                  ...prev,
+                  accountType: nextType,
+                  ...(isEditing || Number(prev.openingBalance) > 0 ? {} : { openingBalanceType: nextMeta.defaultBalanceSide }),
+                }));
+              }}>
+              {LEDGER_ACCOUNT_GROUPS.map(g => (
+                <option key={g.id} value={g.id}>{g.label}</option>
+              ))}
+            </select>
+            <small style={{ color: 'var(--text-muted)', fontSize: '0.7rem', display: 'block', marginTop: 2 }}>{groupMeta.hint}</small>
+          </div>
           <div className="form-group" style={{ gridColumn: 'span 2' }}>
-            <label className="form-label">Client / Business Name *</label>
-            <input type="text" className="form-input" value={form.name} onChange={e => setForm(prev => ({ ...prev, name: e.target.value }))} placeholder="e.g. Acme Corp" />
+            <label className="form-label">Alias / Mailing Name (optional)</label>
+            <input type="text" className="form-input" value={form.alias} onChange={e => setForm(prev => ({ ...prev, alias: e.target.value }))} placeholder="Short code or alternate search name" />
           </div>
           <div className="form-group" style={{ gridColumn: 'span 2' }}>
             <label className="form-label">Address</label>
@@ -250,12 +274,12 @@ export default function ClientModal({ show, onClose, onSave, client, isEditing, 
                     onChange={e => setForm(prev => ({ ...prev, openingBalanceDate: e.target.value }))} />
                 </div>
                 <div>
-                  <label htmlFor="client-opening-type" style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, marginBottom: 3 }}>It is</label>
+                  <label htmlFor="client-opening-type" style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, marginBottom: 3 }}>Dr / Cr</label>
                   <select id="client-opening-type" className="form-input" style={{ fontSize: '0.8rem', padding: '0.35rem' }}
                     value={form.openingBalanceType}
                     onChange={e => setForm(prev => ({ ...prev, openingBalanceType: e.target.value }))}>
-                    <option value="receivable">Owed to you</option>
-                    <option value="advance">Their advance</option>
+                    <option value="receivable">Dr (Debit / Receivable)</option>
+                    <option value="advance">Cr (Credit / Payable / Advance)</option>
                   </select>
                 </div>
               </div>
@@ -325,8 +349,8 @@ export default function ClientModal({ show, onClose, onSave, client, isEditing, 
           </details>
         </div>
         <div className="flex gap-2 justify-end mt-4">
-          <button title="Close without saving the client" type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
-          <button title={isEditing ? 'Save the changes to this client' : 'Save this client to your saved clients'} type="button" className="btn btn-primary" onClick={handleSave}>{isEditing ? 'Update Client' : 'Save Client'}</button>
+          <button title="Close without saving the ledger" type="button" className="btn btn-secondary" onClick={onClose}>Cancel</button>
+          <button title={isEditing ? 'Save the changes to this ledger' : 'Save this ledger'} type="button" className="btn btn-primary" onClick={handleSave}>{isEditing ? 'Update Ledger' : 'Save Ledger'}</button>
         </div>
       </div>
     </div>

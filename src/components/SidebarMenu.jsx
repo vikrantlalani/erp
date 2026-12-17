@@ -69,6 +69,7 @@ export default function SidebarMenu({ items, currentView, onPick, dots = {}, rai
                     <button type="button" className={`nav-btn ${currentView === id ? 'nav-btn-active' : ''}`}
                       aria-current={currentView === id ? 'page' : undefined} title={dots[id]?.text ? `${item.label}: ${dots[id].text}` : item.label} onClick={() => onPick(item)}>
                       <Icon size={18} /> <span>{item.label}</span>
+                      {item.kbd && <kbd className="nav-kbd">{item.kbd}</kbd>}
                       <NavDot dot={dots[id]} />
                     </button>
                   </div>

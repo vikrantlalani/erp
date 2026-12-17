@@ -17,7 +17,7 @@
 export const VIEW_LABELS = {
   // v1.10.88 - the menu's names: "Dashboard", and Suppliers.
   dashboard: 'Dashboard', new: 'New Invoice', clients: 'Clients', inventory: 'Products',
-  expenses: 'Expenses', purchases: 'Purchases', suppliers: 'Suppliers', recurring: 'Recurring', receipts: 'Receipts',
+  expenses: 'Expenses', purchases: 'Purchases', suppliers: 'Suppliers', rentals: 'Rentals', receipts: 'Receipts',
   cashbook: 'Cash & bank', reports: 'Reports', filing: 'GST Returns', incometax: 'Income Tax',
   settings: 'Settings', support: 'Support & About',
 };
@@ -57,7 +57,7 @@ export const HOW_TO = [
   { q: 'How do I send payment reminders?', k: 'remind overdue due tagada yaad dilana follow up', go: { view: 'dashboard' }, doc: 'dashboard#remind-all' },
   { q: 'How do I see who owes me money?', k: 'outstanding due udhaar udhar baki bakaya receivable pending payment credit khata', go: { view: 'reports', click: 'Outstanding & Aging' }, doc: 'reports#outstanding' },
   { q: 'How do I send a statement to a client?', k: 'statement ledger account khata hisaab ageing aging pdf', go: { view: 'clients' }, doc: 'clients#statement' },
-  { q: 'How do I set up a recurring invoice?', k: 'repeat monthly rent subscription every month automatic', go: { view: 'recurring' }, doc: 'recurring#two-ways' },
+  { q: 'How do I manage laptop & peripheral rentals?', k: 'repeat monthly rent subscription rental laptop schedule', go: { view: 'rentals' }, doc: 'rentals' },
   { q: 'How do I cancel an invoice?', k: 'cancel void delete invoice galat bill', go: { view: 'dashboard', find: 'Invoices' }, doc: 'dashboard#cancel' },
   { q: 'How do I get a deleted invoice back?', k: 'trash restore undo deleted recycle bin wapas', go: { view: 'dashboard', click: 'Trash' }, doc: 'backup#trash' },
   { q: 'How do I give a discount before GST?', k: 'discount less chhoot chhut kam off percent', go: NEW('Line Items'), doc: 'invoices#discounts' },

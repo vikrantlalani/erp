@@ -238,69 +238,71 @@ export default function ReportsView({ onOpenView } = {}) {
 
   const agingSorted = [...agingFiltered].sort((a, b) => b.daysOverdue - a.daysOverdue);
 
+  const reportGroups = [
+    {
+      label: 'Financial Statements',
+      tabs: [
+        { id: 'overview', label: 'Overview', icon: LayoutDashboard, title: 'See the whole business on one page' },
+        { id: 'pl', label: 'Profit & Loss', icon: BarChart3, title: 'Show profit and loss for the period' },
+        { id: 'balance', label: 'Balance Sheet', icon: Scale, title: 'Show what the business owns and owes on a date, worked out from your books' },
+        { id: 'cashflow', label: 'Cash Flow', icon: ArrowLeftRight, title: 'Show money in and out of cash and each bank account for a period' },
+      ],
+    },
+    {
+      label: 'Parties & Receivables',
+      tabs: [
+        { id: 'aging', label: 'Outstanding & Aging', icon: Clock, title: 'Show unpaid invoices and how long they are overdue' },
+        { id: 'party', label: 'Party Outstanding', icon: Users, title: 'Show what each client owes you and what you owe suppliers' },
+        { id: 'clients', label: 'Ledger Analytics', icon: Users, title: 'Show sales and payments by party ledger' },
+      ],
+    },
+    {
+      label: 'Stock, Tax & Audit',
+      tabs: [
+        { id: 'stock', label: 'Stock', icon: Boxes, title: 'Show the stock report' },
+        { id: 'products', label: 'Product Performance', icon: Package, title: 'Show which products sell the most' },
+        { id: 'tds', label: 'TDS & TCS', icon: Percent, title: 'Show TDS and TCS on your invoices and bills' },
+        { id: 'checks', label: 'Check My Books', icon: ListChecks, title: 'List the gaps in your books to fix: missing HSN codes, client states, opening balances and more' },
+        ...(ccOn ? [{ id: 'costcentres', label: 'By Cost Centre', icon: Building2, title: 'Show income and spending by cost centre' }] : []),
+      ],
+    },
+  ];
+
   return (
     <div className="dashboard-container">
       <PageHeader
-        title="Reports"
+        title="Financial Reports"
         help={{ title: 'Reports — how to use', doc: 'reports' }}
-        subtitle="Financial reports and receivables analysis"
+        subtitle={`${businessName || 'Lalani Computers'} · Statements, ledgers & stock analysis`}
+        extras={<HelpButton title={TAB_HELP[activeTab][0]} doc={TAB_HELP[activeTab][1]} size={16} />}
       />
 
-      {/* Tab Selector — v1.9.5 adds Client + Product tabs */}
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
-        <button className={`btn ${activeTab === 'overview' ? 'btn-primary' : 'btn-secondary'}`} title="See the whole business on one page"
-          onClick={() => setActiveTab('overview')}>
-          <LayoutDashboard size={16} /> Overview
-        </button>
-        <button className={`btn ${activeTab === 'pl' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setActiveTab('pl')} title="Show profit and loss for the period">
-          <BarChart3 size={16} /> Profit & Loss
-        </button>
-        <button className={`btn ${activeTab === 'aging' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setActiveTab('aging')} title="Show unpaid invoices and how long they are overdue">
-          <Clock size={16} /> Outstanding & Aging
-        </button>
-        <button className={`btn ${activeTab === 'party' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setActiveTab('party')} title="Show what each client owes you and what you owe suppliers">
-          <Users size={16} /> Party Outstanding
-        </button>
-        <button className={`btn ${activeTab === 'clients' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setActiveTab('clients')} title="Show sales and payments by client">
-          <Users size={16} /> Client Analytics
-        </button>
-        <button className={`btn ${activeTab === 'products' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setActiveTab('products')} title="Show which products sell the most">
-          <Package size={16} /> Product Performance
-        </button>
-        <button className={`btn ${activeTab === 'stock' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setActiveTab('stock')} title="Show the stock report">
-          <Boxes size={16} /> Stock
-        </button>
-        <button className={`btn ${activeTab === 'tds' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setActiveTab('tds')} title="Show TDS and TCS on your invoices and bills">
-          <Percent size={16} /> TDS &amp; TCS
-        </button>
-        {/* v1.10.88 (#245, #148) - money in and out of cash and bank, and the balance sheet. */}
-        <button className={`btn ${activeTab === 'cashflow' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setActiveTab('cashflow')} title="Show money in and out of cash and each bank account for a period">
-          <ArrowLeftRight size={16} /> Cash flow
-        </button>
-        <button className={`btn ${activeTab === 'balance' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setActiveTab('balance')} title="Show what the business owns and owes on a date, worked out from your books">
-          <Scale size={16} /> Balance sheet
-        </button>
-        {/* v1.10.88 - things to fix in the books, each with a button to the place that fixes it. */}
-        <button className={`btn ${activeTab === 'checks' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setActiveTab('checks')} title="List the gaps in your books to fix: missing HSN codes, client states, opening balances and more">
-          <ListChecks size={16} /> Check my books
-        </button>
-        {ccOn && (
-          <button className={`btn ${activeTab === 'costcentres' ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setActiveTab('costcentres')} title="Show income and spending by cost centre">
-            <Building2 size={16} /> By cost centre
-          </button>
-        )}
-        <HelpButton title={TAB_HELP[activeTab][0]} doc={TAB_HELP[activeTab][1]} size={16} style={{ alignSelf: 'center' }} />
+      {/* Grouped Tally-style Report Navigator — all 12 reports neatly organized */}
+      <div className="erp-report-groups" role="tablist" aria-label="Financial report sections">
+        {reportGroups.map((grp) => (
+          <div key={grp.label} className="erp-report-group">
+            <span className="erp-report-group-label">{grp.label}</span>
+            <div className="erp-report-group-pills">
+              {grp.tabs.map((t) => {
+                const Icon = t.icon;
+                const active = activeTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`erp-report-pill${active ? ' active' : ''}`}
+                    onClick={() => setActiveTab(t.id)}
+                    title={t.title}
+                  >
+                    <Icon size={15} /> {t.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </div>
 
       {/* v1.10.74 - Period + Currency Selector, shared by P&L, Client Analytics

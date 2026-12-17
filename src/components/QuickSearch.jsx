@@ -71,7 +71,7 @@ export default function QuickSearch({
     if (on('receipts') && onRecordPayment) acts.push({ label: 'Record payment (new receipt)', run: onRecordPayment });
     // v1.10.88 - quick adds: a window over this screen (client, receipt), or
     // the screen with its form ready (expense, cash).
-    if (on('clients') && onNewClient) acts.push({ label: 'New client', run: onNewClient });
+    if (on('clients') && onNewClient) acts.push({ label: 'New ledger (create account)', run: onNewClient });
     if (on('expenses') && onNewExpense) acts.push({ label: 'New expense', run: onNewExpense });
     if (on('cashbook') && onCashEntry) acts.push({ label: 'Cash in / out (cash book entry)', run: onCashEntry });
     if (on('reports')) acts.push({ label: 'Check my books', run: () => { onView('reports'); spotlight({ text: 'Check my books', click: true }); } });
@@ -79,9 +79,8 @@ export default function QuickSearch({
       if (item.id !== 'new') acts.push({ label: `Go to ${item.label}`, run: item.onClick || (() => onView(item.id)) });
     });
     acts.push({ label: 'Go to Settings', run: () => onView('settings') });
-    // v1.10.86 - 'Go to Control Panel' went: its jobs are Settings jumps (utils/settingsIndex.js).
-    acts.push({ label: 'Go to Support & About', run: () => onView('support') });
-    if (topIds.includes('guide')) acts.push({ label: 'Open the User Guide', run: onOpenDocs });
+    acts.push({ label: 'Go to About Lalani ERP', run: () => onView('support') });
+    if (topIds.includes('guide')) acts.push({ label: 'Show keyboard shortcuts', run: onShortcuts });
     acts.push({ label: 'Toggle dark mode', run: onDarkMode });
     acts.push({ label: 'Show keyboard shortcuts', hint: 'Ctrl+/', run: onShortcuts });
     if (updateInfo?.updateAvailable) acts.push({ label: `View update — v${updateInfo.latest}`, run: onUpdate });
@@ -95,7 +94,7 @@ export default function QuickSearch({
       hint: b.invoiceDate ? new Date(b.invoiceDate).toLocaleDateString('en-IN') : '', run: () => onEditInvoice(b),
     })),
     clients: corpus.clients.map((c) => ({
-      name: c.name || '', label: `👤 ${c.name} — client${c.gstin ? ' · GSTIN: ' + c.gstin : ''}`,
+      name: c.name || '', label: `📒 ${c.name} — ${c.accountType || 'Sundry Debtors'}${c.gstin ? ' · GSTIN: ' + c.gstin : ''}`,
       hint: c.phone || c.email || '', run: () => onView('clients'),
     })),
     // v1.10.83 - a product result opens Products, so none while it is hidden.

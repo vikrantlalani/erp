@@ -1,16 +1,14 @@
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
-import { PanelLeftOpen, PanelLeftClose, Home, FileText, Settings, Plus, Users, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Calculator, Menu, Heart, Banknote, Truck } from 'lucide-react';
-import { getAllProfilesWithHidden, getProfile, switchBusiness, getEnabledModules, getMenuOrder, getMenuHidden, getMenuDots, onMenuChanged, getAllBills, getAllProducts, getAllRecurring, getStockAlertSettings, runUpdateNow, getLockStatus, visibleProfiles, hasHiddenProfiles, openHiddenCompanies, isOpenedHidden, DATA_SAVED_EVENT } from './store';
-import { isModuleEnabled, localToday, DOCS_URL, trackedStock } from './utils';
+import { PanelLeftOpen, PanelLeftClose, Home, FileText, Settings, Plus, Users, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Calculator, Menu, Info, Banknote, Boxes, ExternalLink, Laptop } from 'lucide-react';
+import { getAllProfilesWithHidden, getProfile, switchBusiness, getEnabledModules, getMenuOrder, getMenuHidden, getMenuDots, onMenuChanged, getAllBills, getAllProducts, getAllRecurring, getStockAlertSettings, runUpdateNow, getLockStatus, visibleProfiles, hasHiddenProfiles, openHiddenCompanies, isOpenedHidden, getExternalInventoryStatus, DATA_SAVED_EVENT } from './store';
+import { isModuleEnabled, localToday, DOCS_URL } from './utils';
 import { orderedMenu } from './utils/businessTypes';
 import SidebarMenu, { NavDot } from './components/SidebarMenu';
 import MenuCustomise, { onOpenCustomiseMenu } from './components/MenuCustomise';
 import { hiddenItems } from './utils/menuGroups';
 import { findAttention, menuDots, rollupDot, readFiledMarks, readNewSeen, markNewSeen, NEW_IN } from './utils/attention';
-// v1.10.88 (#229) - expiry reminders, only with Settings -> Features -> Batch and expiry on.
 import { getAllPurchases, getAllDebitNotes } from './store';
 import { batchesOn } from './components/useBatchStock';
-import { ExpiryNotices } from './components/BatchFields';
 import { getPrintSettings } from './utils/printSettings';
 import { THEME_KEY, THEME_EVENT } from './utils/appLook';
 import { spotlight } from './utils/spotlight';
@@ -44,17 +42,15 @@ const SettingsView = lazy(() => import('./components/SettingsView'));
 const QuickSearch = lazy(() => import('./components/QuickSearch'));
 const QuickAdd = lazy(() => import('./components/QuickAdd'));
 const ClientsView = lazy(() => import('./components/ClientsView'));
-const InventoryView = lazy(() => import('./components/InventoryView'));
 const ReportsView = lazy(() => import('./components/ReportsView'));
 const ExpenseTracker = lazy(() => import('./components/ExpenseTracker'));
-const RecurringInvoices = lazy(() => import('./components/RecurringInvoices'));
+const RentalsView = lazy(() => import('./components/RentalsView'));
 const ReceiptVoucher = lazy(() => import('./components/ReceiptVoucher'));
 const CashBook = lazy(() => import('./components/CashBook'));
 const GSTReturns = lazy(() => import('./components/GSTReturns'));
 const IncomeTax = lazy(() => import('./components/IncomeTax'));
 const PurchaseBills = lazy(() => import('./components/PurchaseBills'));
 const SupportView = lazy(() => import('./components/SupportView'));
-import WeeklyAsk from './components/WeeklyAsk';
 import ScreenNews from './components/ScreenNews';
 import { ADD_BUSINESS_KEY } from './utils/settingsIndex';
 import AppFooter from './components/AppFooter';
@@ -97,35 +93,28 @@ function ViewLoading() {
 }
 
 const MENU_BRAND_KEY = 'gst_menuBrand';
-// v1.10.88 (#260) - Ctrl+Alt+letter: [screen, the feature it needs, its name].
 const ALT_JUMPS = {
-  p: ['inventory', 'inventory', 'Products'],
   b: ['purchases', 'purchases', 'Purchases'],
   c: ['cashbook', 'cashBook', 'Cash & bank'],
   r: ['reports', 'reports', 'Reports'],
   e: ['expenses', 'expenses', 'Expenses'],
 };
 
-// v1.10.86 - the Control Panel moved into Settings -> App & updates: an old
-// ?view=controlpanel link or a saved gst_currentView opens that tab instead.
 const fromControlPanel = (view) => {
+  if (view === 'inventory') return 'dashboard';
+  if (view === 'suppliers') return 'purchases';
+  if (view === 'recurring') return 'rentals';
   if (view !== 'controlpanel') return view;
   try { sessionStorage.setItem('gst_settingsTab', 'section-updates'); } catch { /* storage blocked */ }
   return 'settings';
 };
 
 function App() {
-  // v1.10.86 - the second first-run window (SetupWizard: business type, paper,
-  // language) is gone; the welcome asks the business type itself.
   const [currentView, setCurrentView] = useState(() => {
-    // PWA manifest "shortcuts" deep-link in via ?view=X (e.g. right-clicking
-    // the pinned taskbar icon → "New Invoice" opens /?view=new). Honour that
-    // before falling back to whatever the user was last looking at.
     try {
       const params = new URLSearchParams(window.location.search);
       const v = params.get('view');
-      // v1.10.74 - 'controlpanel' added so ?view=controlpanel deep links work too.
-      const valid = ['dashboard', 'new', 'clients', 'inventory', 'expenses', 'purchases', 'suppliers', 'recurring', 'receipts', 'cashbook', 'reports', 'filing', 'incometax', 'settings', 'controlpanel', 'support'];
+      const valid = ['dashboard', 'new', 'clients', 'expenses', 'purchases', 'rentals', 'receipts', 'cashbook', 'reports', 'filing', 'incometax', 'settings', 'controlpanel', 'support'];
       if (v && valid.includes(v)) {
         // Strip the query string so a refresh doesn't keep snapping back to
         // the shortcut target — only the *first* navigation honours it.
@@ -172,6 +161,32 @@ function App() {
   });
   const [serverDown, setServerDown] = useState(false);
   const retryTimer = useRef(null);
+
+  const [appMode, setAppMode] = useState(() => {
+    try { return sessionStorage.getItem('lalani_app_mode') === 'inventory' ? 'inventory' : 'financing'; } catch { return 'financing'; }
+  });
+  const [extStatus, setExtStatus] = useState({ online: false, uiUrl: 'http://localhost:5175' });
+  const switchAppMode = (nextMode) => {
+    const mode = nextMode === 'inventory' ? 'inventory' : 'financing';
+    setAppMode(mode);
+    try { sessionStorage.setItem('lalani_app_mode', mode); } catch { /* private mode */ }
+    getExternalInventoryStatus().then((st) => { if (st) setExtStatus((prev) => ({ ...prev, ...st })); }).catch(() => {});
+  };
+  useEffect(() => {
+    getExternalInventoryStatus().then((st) => { if (st) setExtStatus((prev) => ({ ...prev, ...st })); }).catch(() => {});
+    const onSwitch = (e) => { if (e?.detail) switchAppMode(e.detail); };
+    const onMsg = (e) => {
+      if (e?.data?.type === 'lalani-switch-mode') {
+        switchAppMode(e.data.mode || 'financing');
+      }
+    };
+    window.addEventListener('lalani:switch-mode', onSwitch);
+    window.addEventListener('message', onMsg);
+    return () => {
+      window.removeEventListener('lalani:switch-mode', onSwitch);
+      window.removeEventListener('message', onMsg);
+    };
+  }, []);
 
   const [serverStatus, setServerStatus] = useState('checking'); // 'checking' | 'online' | 'offline'
   const profileLoaded = useRef(false);
@@ -710,43 +725,31 @@ function App() {
   // If the user just disabled the module backing the current view, kick them to dashboard
   // so they don't land on an empty page after toggling.
   useEffect(() => {
-    const map = { new: 'invoicing', clients: 'clients', inventory: 'inventory', expenses: 'expenses', purchases: 'purchases', suppliers: 'purchases', recurring: 'recurring', receipts: 'receipts', cashbook: 'cashBook', reports: 'reports', filing: 'gstReturns', incometax: 'incomeTax' };
+    const map = { new: 'invoicing', clients: 'clients', expenses: 'expenses', purchases: 'purchases', rentals: 'rentals', receipts: 'receipts', cashbook: 'cashBook', reports: 'reports', filing: 'gstReturns', incometax: 'incomeTax' };
     const moduleForView = map[currentView];
-    if (moduleForView && !isModuleEnabled(moduleForView, enabledModules)) {
-      setCurrentView('dashboard');
+    if (currentView === 'inventory' || currentView === 'suppliers' || currentView === 'recurring' || (moduleForView && !isModuleEnabled(moduleForView, enabledModules))) {
+      setCurrentView(currentView === 'suppliers' ? 'purchases' : currentView === 'recurring' ? 'rentals' : 'dashboard');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentView, JSON.stringify(enabledModules)]);
 
-  // v1.10.83 - order, labels and switches come from MENU_ITEMS (utils.js);
-  // only the icons and click handlers live here.
+  // Lalani ERP navigation labels, icons & Tally-style shortcut hints.
   const NAV_EXTRAS = {
-    // v1.10.88 - the menu says "Dashboard" (maintainer kept the short name); the page and the window
-    // title keep "Dashboard" (`title`), as the page header does.
-    dashboard: { icon: Home, label: 'Dashboard', title: 'Dashboard' },
-    new: { icon: Plus, label: 'New Invoice', onClick: handleNewInvoice },
-    clients: { icon: Users, label: 'Clients' },
-    inventory: { icon: Package, label: 'Products' },
-    expenses: { icon: Wallet, label: 'Expenses' },
-    purchases: { icon: ShoppingCart, label: 'Purchases' },
-    // v1.10.88 - Purchases, opened on its Suppliers tab.
-    suppliers: { icon: Truck, label: 'Suppliers' },
-    recurring: { icon: RefreshCw, label: 'Recurring' },
-    receipts: { icon: Receipt, label: 'Receipts' },
-    cashbook: { icon: Banknote, label: 'Cash & bank' },
-    reports: { icon: BarChart3, label: 'Reports' },
+    dashboard: { icon: Home, label: 'Gateway', title: 'Gateway — Lalani ERP' },
+    new: { icon: Plus, label: 'Sales Invoice', kbd: 'F8', onClick: handleNewInvoice },
+    clients: { icon: BookOpen, label: 'Ledgers', kbd: 'Alt+L' },
+    expenses: { icon: Wallet, label: 'Expenses', kbd: 'F7' },
+    purchases: { icon: ShoppingCart, label: 'Purchases', kbd: 'F9' },
+    rentals: { icon: Laptop, label: 'Rentals' },
+    receipts: { icon: Receipt, label: 'Receipts', kbd: 'F6' },
+    cashbook: { icon: Banknote, label: 'Cash & Bank', kbd: 'F4' },
+    reports: { icon: BarChart3, label: 'Reports', kbd: 'F10' },
     filing: { icon: BookOpen, label: 'GST Returns' },
     incometax: { icon: Calculator, label: 'Income Tax' },
-    // v1.10.75 - opens the online documentation, which covers every screen
-    // and stays current; the old built-in guide had fallen far behind.
-    guide: { icon: HelpCircle, label: 'User Guide', onClick: openDocs },
+    guide: { icon: HelpCircle, label: 'Shortcuts & Help', onClick: () => setShowShortcutsHelp(true) },
   };
   const navItems = menu.filter(m => m.section === 'main').map(m => ({ id: m.id, ...NAV_EXTRAS[m.id] }));
   const bottomIds = menu.filter(m => m.section === 'bottom').map(m => m.id);
-  // v1.10.86 - red dots in the menu: the bell's live sections (so "Mark all
-  // as read" clears both), an update, and "New" on screens still in the menu.
-  // Only items that are switched on; one taken out of the menu shows on its
-  // group's header (SidebarMenu), and anything at all on the phone's ☰ button.
   const shownIds = [...navItems.map(i => i.id), ...bottomIds];
   const allDots = getMenuDots() ? menuDots(notifications, {
     live: isLive, autoFire: notifications.autoFire,
@@ -755,29 +758,18 @@ function App() {
   }) : {};
   const dots = Object.fromEntries(Object.entries(allDots).filter(([id]) => shownIds.includes(id)));
   const anyDot = rollupDot(Object.keys(dots), dots);
-  // v1.10.86 - icons and names for the Customise menu window, as in the sidebar.
-  const menuExtras = { ...NAV_EXTRAS, support: { icon: Heart, label: 'Support & About' }, settings: { icon: Settings, label: 'Settings' } };
-  // v1.10.86 - a Settings tab / section from the sidebar (as openSettingsAt below).
+  const menuExtras = { ...NAV_EXTRAS, support: { icon: Info, label: 'About Lalani ERP' }, settings: { icon: Settings, label: 'Settings' } };
   const openSettingsSection = (sectionId) => {
     try { sessionStorage.setItem('gst_settingsTab', sectionId); } catch { /* storage blocked */ }
     setCurrentView('settings');
     setTimeout(() => window.dispatchEvent(new CustomEvent('fgsb:settings-open', { detail: sectionId })), 80);
   };
-  // v1.10.83 - small buttons at the top right of every screen (asked for:
-  // "dark mode button should be on top, not in the sidebar").
   const topIds = menu.filter(m => m.section === 'top').map(m => m.id);
-  // v1.10.83 - the business's own name and logo at the top of the menu, when
-  // it says so (Settings → Branding, or the first-run setup).
-  // The profile comes from the server a moment after the first paint; until
-  // then the menu uses the name and logo it showed last time (kept in this
-  // browser), so a refresh does not flash "GST Billing" before the logo.
   const brand = profile || menuBrandCache;
   const ownBrand = !!brand?.showInMenu && !!String(brand?.businessName || '').trim();
-  // The window's title bar shows the page and the business, like a desktop
-  // program ("Invoices - Dice Codes"), not the long search-engine title.
   const pageEntry = NAV_EXTRAS[currentView] || menu.find(m => m.id === currentView);
   const pageLabel = pageEntry?.title || pageEntry?.label;
-  const windowName = String(brand?.businessName || '').trim() || 'Free GST Billing';
+  const windowName = 'Lalani ERP';
   // v1.10.84 - and says so when an update is waiting (the taskbar shows it too).
   const updateNote = updateBannerVisible ? ` (update ${updateInfo.latest} available)` : '';
   useEffect(() => {
@@ -869,14 +861,45 @@ function App() {
     </GearMenu>
   );
 
-  // Global keyboard shortcuts. Lives down here for the same TDZ reason —
-  // the handler closes over `handleNewInvoice` which is declared above only.
+  // Global keyboard shortcuts (Tally-style function keys + Ctrl shortcuts).
   useEffect(() => {
     const onKey = (e) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
       const tag = (e.target?.tagName || '').toLowerCase();
-      const editable = tag === 'input' || tag === 'textarea' || e.target?.isContentEditable;
+      const editable = tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable;
+      const mod = e.ctrlKey || e.metaKey;
+      // Tally-style F-keys, Alt+L (Ledgers) and Alt+I (Inventory System toggle) when not typing in a form field
+      if (!mod && e.altKey && !e.shiftKey && !editable && String(e.key).toLowerCase() === 'i') {
+        e.preventDefault();
+        switchAppMode(appMode === 'inventory' ? 'financing' : 'inventory');
+        return;
+      }
+      if (!mod && e.altKey && !e.shiftKey && !editable && String(e.key).toLowerCase() === 'l') {
+        e.preventDefault();
+        setCurrentView('clients');
+        return;
+      }
+      if (!mod && !e.altKey && !e.shiftKey && !editable) {
+        const fMap = {
+          F4: ['cashbook', 'cashBook', 'Cash & Bank'],
+          F6: ['receipts', 'receipts', 'Receipts'],
+          F7: ['expenses', 'expenses', 'Expenses'],
+          F9: ['purchases', 'purchases', 'Purchases'],
+          F10: ['reports', 'reports', 'Reports'],
+        };
+        if (e.key === 'F8') {
+          e.preventDefault();
+          handleNewInvoice();
+          return;
+        }
+        if (fMap[e.key]) {
+          const [view, m, name] = fMap[e.key];
+          e.preventDefault();
+          if (isModuleEnabled(m, getEnabledModules())) setCurrentView(view);
+          else toast(`${name} is switched off. Turn it on in Settings -> Features.`, 'info');
+          return;
+        }
+      }
+      if (!mod) return;
       if (e.key === 'k' || e.key === 'K') {
         e.preventDefault();
         setShowPalette(p => !p);
@@ -980,9 +1003,9 @@ function App() {
         background: darkMode ? '#0f172a' : '#f0f2f5', color: darkMode ? '#e2e8f0' : '#0f172a',
       }}>
         <img src="/icons/icon-192.png" alt="" width={72} height={72} onError={(e) => { e.currentTarget.style.display = 'none'; }} />
-        <h2 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 600 }}>Free GST Billing</h2>
+        <h2 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 600 }}>Lalani ERP</h2>
         <div className="server-down-waiting"><div className="server-down-spinner" /><span>Starting again…</span></div>
-        <p style={{ position: 'absolute', bottom: 28, margin: 0, fontSize: '0.8rem', color: darkMode ? '#94a3b8' : '#64748b' }}>by DiceCodes</p>
+        <p style={{ position: 'absolute', bottom: 28, margin: 0, fontSize: '0.8rem', color: darkMode ? '#94a3b8' : '#64748b' }}>Lalani Computers · Financial System</p>
       </div>
     );
   }
@@ -991,30 +1014,18 @@ function App() {
     return (
       <div className="server-down-overlay">
         <div className="server-down-modal">
-          <FileText size={48} color="#3b82f6" />
-          <h2>Free GST Billing Software Needs a Quick Start <HelpButton title="Needs a Quick Start" doc="shortcuts#app-not-running" size={16} /></h2>
+          <FileText size={48} color="#0d9488" />
+          <h2>Lalani ERP Server Offline <HelpButton title="Needs a Quick Start" doc="shortcuts#app-not-running" size={16} /></h2>
           <p>
-            Your data is <strong>100% safe</strong> on your computer — nothing is lost.
-            The app just needs to be started once.
+            Your financial records are <strong>100% safe</strong> on your computer — nothing is lost.
+            Start the Lalani ERP background server to continue.
           </p>
-          {/* v1.10.69 - there was an "Open GST Billing" button here, linking to
-              freegstbill://start. Only the old Install FreeGSTBill.bat ever
-              registered that protocol, and it stopped shipping in v1.10.44, so
-              on every current install the button did nothing at all. There is
-              also nothing it could do: a web page cannot start a program, and
-              this screen is being served from the offline cache precisely
-              because the server is not running. The steps below are the only
-              real answer, so they are no longer the fallback. See ERR-019. */}
           <div className="server-down-steps">
             <p className="server-down-hint">How to start it:</p>
             <ol>
-              <li>Double-click the <strong>Free GST Billing</strong> icon on your Desktop (the blue <strong>B</strong>)</li>
-              <li>Or search <strong>"Free GST Billing"</strong> in the Start Menu</li>
+              <li>Run <code>npm start</code> or <code>node server.js</code> in the Lalani ERP folder</li>
+              <li>Or open the <strong>Lalani ERP</strong> desktop shortcut</li>
             </ol>
-            {/* v1.10.83 - an icon made by the browser ("Install as Desktop App",
-                removed in this version) opens this window but cannot start the
-                app. Say so, or people keep clicking it. */}
-            <p className="server-down-hint">Opened this from a Chrome or Edge app icon? That icon cannot start the app. Use the Free GST Billing icon instead; you can remove the other one (right-click it, then Uninstall).</p>
           </div>
           <p className="server-down-safe">All your invoices, clients, and data are safely stored on your computer. They are never deleted or shared.</p>
           <div className="server-down-waiting">
@@ -1046,11 +1057,44 @@ function App() {
 
   return (
     <div className={`app-layout${sidebarAutoHide ? ' sidebar-autohide' : ''}`}>
+      {appMode === 'inventory' && (
+        <div className="erp-inventory-shell" role="region" aria-label="Lalani Inventory System">
+          <div className="erp-inventory-bar">
+            <div className="erp-inventory-bar-left">
+              <div className="erp-mode-toggle" role="group" aria-label="Switch system mode">
+                <button type="button" className="erp-mode-btn" onClick={() => switchAppMode('financing')} title="Switch back to Financing ERP (Alt+I)">
+                  <Calculator size={14} /> ⇄ Financing ERP
+                </button>
+                <button type="button" className="erp-mode-btn active-inv" onClick={() => switchAppMode('inventory')}>
+                  <Boxes size={14} /> Inventory System
+                </button>
+              </div>
+            </div>
+            <div className="erp-inventory-bar-right">
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                Shortcut: <kbd className="erp-kbd">Alt+I</kbd>
+              </span>
+              <a
+                href={extStatus.uiUrl || 'http://localhost:5175'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-secondary"
+                style={{ padding: '0.32rem 0.65rem', fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+              >
+                <ExternalLink size={13} /> Open in New Tab
+              </a>
+            </div>
+          </div>
+          <iframe
+            title="Lalani Computers Inventory & Sales CRM"
+            src={extStatus.uiUrl || 'http://localhost:5175'}
+            className="erp-inventory-iframe"
+          />
+        </div>
+      )}
       {/* v1.10.86 - "What's new" slides, once after an update (never during the
           first-run welcome, which renders above instead of this layout). */}
       <WhatsNewAfterUpdate blocked={showWelcome} onOpenSupport={() => setCurrentView('support')} />
-      {/* v1.10.88 - the weekly star / support window (replaced the StarBanner line). */}
-      <WeeklyAsk onOpenSupport={() => setCurrentView('support')} />
       {/* v1.10.88 - "New on this screen", once per changed screen after an update. */}
       <ScreenNews screen={currentView} onOpenSupport={() => setCurrentView('support')} />
       {/* v1.10.66 (#59) — phone-only top bar with the menu button. CSS hides it
@@ -1062,8 +1106,18 @@ function App() {
           {/* v1.10.86 - a dot when something inside the menu has one. */}
           <NavDot dot={anyDot} />
         </button>
-        <span className="mobile-topbar-title">GST Billing</span>
-        <span className="mobile-topbar-business">{profile?.businessName || ''}</span>
+        <span className="mobile-topbar-title">Lalani ERP</span>
+        <span className="mobile-topbar-business">{profile?.businessName || 'Lalani Computers'}</span>
+        <div className="erp-mode-toggle" role="group" aria-label="Switch system mode">
+          <button type="button" className={`erp-mode-btn${appMode === 'financing' ? ' active' : ''}`}
+            onClick={() => switchAppMode('financing')} title="Financing ERP (Alt+I)">
+            Financing
+          </button>
+          <button type="button" className={`erp-mode-btn${appMode === 'inventory' ? ' active-inv' : ''}`}
+            onClick={() => switchAppMode('inventory')} title="Switch to Inventory System (Alt+I)">
+            <Boxes size={13} /> Inventory
+          </button>
+        </div>
         {searchBox}
         <LockButton />
         {bellButton}
@@ -1074,28 +1128,18 @@ function App() {
         <div className="sidebar-brand">
           <div className={`sidebar-logo${ownBrand && brand.logo ? ' sidebar-logo-own' : ''}`}>
             {ownBrand && brand.logo ? <img src={brand.logo} alt="" />
-              : ownBrand ? <span className="sidebar-logo-letter">{brand.businessName.trim().charAt(0).toUpperCase()}</span>
-                : <FileText size={22} />}
+              : <span className="sidebar-logo-letter">LE</span>}
           </div>
-          {/* "by DiceCodes" always stays, under their name too. */}
           <div className="sidebar-brand-text">
-            <h2 className={`sidebar-title${ownBrand ? ' sidebar-title-own' : ''}`} title={ownBrand ? `${brand.businessName} - Free GST Billing` : undefined}>{ownBrand ? brand.businessName : 'GST Billing'}</h2>
-            <p className="sidebar-subtitle">by DiceCodes</p>
+            <h2 className="sidebar-title" title="Lalani ERP">Lalani ERP</h2>
+            <p className="sidebar-subtitle">{brand?.businessName?.trim() || 'Lalani Computers'}</p>
           </div>
-          {/* v1.10.87 (maintainer) - collapse the menu to icons, or open it
-              again (it no longer pops open on hover). Ctrl+B does the same. */}
           <button type="button" className={`sidebar-autohide-toggle${sidebarAutoHide ? ' on' : ''}`}
             aria-expanded={!sidebarAutoHide} aria-label={sidebarAutoHide ? 'Open the menu' : 'Collapse the menu to icons'}
             title={sidebarAutoHide ? 'Open the menu (Ctrl+B)' : 'Collapse the menu to icons (Ctrl+B)'}
             onClick={(e) => { e.stopPropagation(); toggleSidebarAutoHide(!sidebarAutoHide); }}>
             {sidebarAutoHide ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
           </button>
-        </div>
-        {/* v1.10.86 (maintainer) - the promise sits under the app name in the
-            menu. v1.10.87 (maintainer) - on a PC it is in the top bar again,
-            before Search; the menu keeps it on a phone (index.css). */}
-        <div className="sidebar-free-row">
-          <span className="topbar-free" title="Free forever: no paid version, no locked features, no ads, no tracking. Works on this computer, even offline.">Free forever</span>
         </div>
 
         <div className="profile-switcher" ref={profileMenuRef} style={{ position: 'relative' }}>
@@ -1204,11 +1248,11 @@ function App() {
             {bottomIds.filter(id => !menuHidden.includes(id)).map(id => ({
               support: (
                 <button key={id}
-                  className={`nav-btn nav-btn-support${currentView === 'support' ? ' nav-btn-support-active' : ''}`}
+                  className={`nav-btn ${currentView === 'support' ? 'nav-btn-active' : ''}`}
                   onClick={() => setCurrentView('support')}
-                  title="Who makes this app, and how to help"
+                  title="System info, Tally-style shortcuts and diagnostics"
                 >
-                  <Heart size={18} /> Support &amp; About
+                  <Info size={18} /> <span>About Lalani ERP</span>
                 </button>
               ),
               settings: (
@@ -1217,8 +1261,7 @@ function App() {
                   onClick={() => setCurrentView('settings')}
                   title={dots.settings?.text ? `Settings: ${dots.settings.text}` : 'Settings'}
                 >
-                  <Settings size={18} /> Settings
-                  {/* v1.10.86 - the menu's red dot (was an amber one, for updates only). */}
+                  <Settings size={18} /> <span>Settings</span>
                   <NavDot dot={dots.settings} />
                 </button>
               ),
@@ -1227,7 +1270,6 @@ function App() {
         </nav>
       </div>
 
-      {/* v1.10.86 - outside the sidebar, so on a phone it is not inside the slide-in menu. */}
       {showMenuEditor && (
         <MenuCustomise extras={menuExtras} onClose={() => setShowMenuEditor(false)}
           onOpenFeatures={() => { setShowMenuEditor(false); openSettingsSection('section-modules'); }} />
@@ -1235,21 +1277,37 @@ function App() {
       <div className="main-content">
         <div className="app-topbar" ref={barRef}>
           <div className="page-bar-title" ref={setBarTitleEl} />
-          {/* v1.10.87 (maintainer) - the promise, just before Search. */}
-          <span className="topbar-free topbar-free-bar" title="Free forever: no paid version, no locked features, no ads, no tracking. Works on this computer, even offline.">Free forever</span>
+          <span className="erp-company-pill" title="Active company books in Lalani ERP">
+            <Building2 size={13} /> {profile?.businessName?.trim() || 'Lalani Computers'}
+          </span>
+          <div className="erp-mode-toggle" role="group" aria-label="Switch between Financing ERP and Inventory System">
+            <button
+              type="button"
+              className={`erp-mode-btn${appMode === 'financing' ? ' active' : ''}`}
+              onClick={() => switchAppMode('financing')}
+              title="Lalani ERP — Financing & Accounting System (Alt+I)"
+            >
+              <Calculator size={14} /> Financing ERP
+            </button>
+            <button
+              type="button"
+              className={`erp-mode-btn${appMode === 'inventory' ? ' active-inv' : ''}`}
+              onClick={() => switchAppMode('inventory')}
+              title="Switch to Inventory System (Alt+I)"
+            >
+              <Boxes size={14} /> Inventory System
+            </button>
+          </div>
           {searchBox}
           <LockButton />
           <div className="page-bar-actions" ref={setBarActionsEl} />
           <div className="topbar-global">{bellButton}{!isPhone && gear}</div>
         </div>
         <PageBarSlots.Provider value={barSlots}>
-        {/* v1.10.83 - a screen that throws shows "ran into a problem" here
-            instead of blanking the app; keyed by screen so the sidebar works
-            and opening another screen starts clean. */}
         <ApiProblemBanner />
         <ErrorBoundary key={currentView} onHome={() => setCurrentView('dashboard')}>
         {currentView === 'dashboard' && (
-          <Dashboard onNew={handleNewInvoice} onEdit={handleEditInvoice} onPrint={handlePrintInvoice} onDuplicate={handleDuplicateInvoice} onConvert={handleConvertToInvoice} onOpenProducts={() => setCurrentView('inventory')} onOpenPurchases={() => setCurrentView('purchases')} onOpenSettings={() => setCurrentView('settings')} onOpenGuide={openDocs} onOpenSupport={() => setCurrentView('support')} activeProfile={profile} onOpenCashAccounts={openCashAccounts} />
+          <Dashboard onNew={handleNewInvoice} onEdit={handleEditInvoice} onPrint={handlePrintInvoice} onDuplicate={handleDuplicateInvoice} onConvert={handleConvertToInvoice} onOpenPurchases={() => setCurrentView('purchases')} onOpenSettings={() => setCurrentView('settings')} onOpenGuide={() => setShowShortcutsHelp(true)} onOpenSupport={() => setCurrentView('support')} activeProfile={profile} onOpenCashAccounts={openCashAccounts} onOpenView={setCurrentView} />
         )}
         {currentView === 'new' && (
           <InvoiceGenerator
@@ -1264,26 +1322,14 @@ function App() {
         {currentView === 'clients' && (
           <ClientsView key={businessKey} onNew={handleNewInvoice} onNewFor={handleNewInvoiceFor} onRecordPayment={handleRecordPaymentFor} onEdit={handleEditInvoice} onDuplicate={handleDuplicateInvoice} onPrint={handlePrintInvoice} />
         )}
-        {currentView === 'inventory' && (
-          // v1.10.83 (#115) - remounted per business, like the screens below, so its production list follows the switch.
-          <InventoryView key={businessKey} onOpenPurchases={() => setCurrentView('purchases')} />
-        )}
-        {/* v1.10.66 (#64 item 1) — `key={businessKey}` remounts these screens
-            when the business changes. Each reads the business once when it
-            opens, so a switch left the previous company's records on screen,
-            and a record added straight after switching was saved under the OLD
-            business. Remounting makes every one of them read it again. */}
         {currentView === 'expenses' && (
           <ExpenseTracker key={businessKey} />
         )}
-        {/* v1.10.88 - Suppliers in the menu is this same screen, opened on its
-            Suppliers tab. */}
-        {(currentView === 'purchases' || currentView === 'suppliers') && (
-          <PurchaseBills key={businessKey} onOpenGstReturns={() => setCurrentView('filing')}
-            startTab={currentView === 'suppliers' ? 'suppliers' : 'bills'} />
+        {currentView === 'purchases' && (
+          <PurchaseBills key={businessKey} onOpenGstReturns={() => setCurrentView('filing')} />
         )}
-        {currentView === 'recurring' && (
-          <RecurringInvoices key={businessKey} onEdit={handleEditInvoice} />
+        {currentView === 'rentals' && (
+          <RentalsView key={businessKey} />
         )}
         {currentView === 'receipts' && (
           <ReceiptVoucher key={businessKey} />
@@ -1295,7 +1341,7 @@ function App() {
           <ReportsView key={businessKey} onOpenView={setCurrentView} />
         )}
         {currentView === 'filing' && (
-          <GSTReturns key={businessKey} onOpenPurchases={() => setCurrentView('purchases')} onOpenInvoice={handleEditInvoice} onOpenProducts={() => setCurrentView('inventory')} />
+          <GSTReturns key={businessKey} onOpenPurchases={() => setCurrentView('purchases')} onOpenInvoice={handleEditInvoice} />
         )}
         {currentView === 'incometax' && (
           <IncomeTax key={businessKey} />
@@ -1403,20 +1449,38 @@ function App() {
                   </button>
                 )}
                 {isLive('lowStock') && (
-                  <button title="Open inventory to see products running low" type="button" className="notice notice-note" onClick={() => { setShowNotifs(false); setCurrentView('inventory'); }} style={{ cursor: 'pointer', border: 'none', textAlign: 'left' }}>
+                  <button title="Open Inventory System to check or restock low-stock items" type="button" className="notice notice-warn" onClick={() => { setShowNotifs(false); switchAppMode('inventory'); }} style={{ cursor: 'pointer', border: 'none', textAlign: 'left' }}>
                     <span className="notice-icon">📦</span>
                     <div style={{ flex: 1 }}>
-                      <strong>{notifications.lowStock.length} product{notifications.lowStock.length !== 1 ? 's' : ''} low on stock</strong>
+                      <strong>{notifications.lowStock.length} product{notifications.lowStock.length !== 1 ? 's' : ''} low or out of stock</strong>
                       <div style={{ fontSize: '0.72rem', opacity: 0.85, marginTop: '0.2rem' }}>
-                        {notifications.lowStock.slice(0, 3).map(p => `${p.name} (${trackedStock(p)} left)`).join(' · ')}
+                        {notifications.lowStock.slice(0, 4).map(p => `${p.name} (${p.stock ?? 0} left)`).join(' · ')}{notifications.lowStock.length > 4 ? ` · +${notifications.lowStock.length - 4} more` : ''}
                       </div>
                     </div>
                   </button>
                 )}
-                <ExpiryNotices expiring={notifications.expiring} expired={notifications.expired} days={notifications.expiryDays}
-                  showExpiring={isLive('expiring')} showExpired={isLive('expired')}
-                  onOpen={() => { setShowNotifs(false); setCurrentView('inventory'); }} />
-                {/* v1.10.88 - the newer reminders; `tab`: a tab or folder there, clicked by its name. */}
+                {isLive('expired') && (
+                  <button title="Open Purchases to review expired batches" type="button" className="notice notice-danger" onClick={() => { setShowNotifs(false); setCurrentView('purchases'); }} style={{ cursor: 'pointer', border: 'none', textAlign: 'left' }}>
+                    <span className="notice-icon">⛔</span>
+                    <div style={{ flex: 1 }}>
+                      <strong>{notifications.expired.length} expired batch{notifications.expired.length !== 1 ? 'es' : ''} in stock</strong>
+                      <div style={{ fontSize: '0.72rem', opacity: 0.85, marginTop: '0.2rem' }}>
+                        {notifications.expired.slice(0, 3).map(r => `${r.name || r.productId} (${r.batch || ''})`).join(' · ')}
+                      </div>
+                    </div>
+                  </button>
+                )}
+                {isLive('expiring') && (
+                  <button title="Open Purchases to review batches expiring soon" type="button" className="notice notice-warn" onClick={() => { setShowNotifs(false); setCurrentView('purchases'); }} style={{ cursor: 'pointer', border: 'none', textAlign: 'left' }}>
+                    <span className="notice-icon">⏳</span>
+                    <div style={{ flex: 1 }}>
+                      <strong>{notifications.expiring.length} batch{notifications.expiring.length !== 1 ? 'es' : ''} expiring soon</strong>
+                      <div style={{ fontSize: '0.72rem', opacity: 0.85, marginTop: '0.2rem' }}>
+                        {notifications.expiring.slice(0, 3).map(r => `${r.name || r.productId} (${r.batch || ''})`).join(' · ')}
+                      </div>
+                    </div>
+                  </button>
+                )}
                 <ReminderNotices att={notifications} live={isLive}
                   onGo={(view, tab) => { setShowNotifs(false); setCurrentView(view); if (tab) spotlight({ text: tab, click: true }); }}
                   onSettings={(id) => { setShowNotifs(false); openSettingsSection(id); }} />
@@ -1459,26 +1523,23 @@ function App() {
             </div>
             <table className="kv-list">
               <tbody>
-                {/* v1.10.86 - each one checked in the code: App.jsx (K, /, N, Alt+N, Shift+L)
-                    and InvoiceGenerator.jsx (S, P, Enter, Shift+D, Delete, Shift+F). */}
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>K</kbd></td><td>Search or jump to a page (the search box at the top)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>N</kbd></td><td>New invoice (when not typing in a box)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Alt</kbd>&nbsp;+&nbsp;<kbd>N</kbd></td><td>New purchase bill (when not typing in a box)</td></tr>
-                {/* v1.10.88 (#260) - ALT_JUMPS: open a screen, when it is switched on. */}
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Alt</kbd>&nbsp;+&nbsp;<kbd>P</kbd></td><td>Open Products (when not typing in a box)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Alt</kbd>&nbsp;+&nbsp;<kbd>B</kbd></td><td>Open Purchases (when not typing in a box)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Alt</kbd>&nbsp;+&nbsp;<kbd>C</kbd></td><td>Open Cash &amp; bank (when not typing in a box)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Alt</kbd>&nbsp;+&nbsp;<kbd>R</kbd></td><td>Open Reports (when not typing in a box)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Alt</kbd>&nbsp;+&nbsp;<kbd>E</kbd></td><td>Open Expenses (when not typing in a box)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>S</kbd></td><td>Save the invoice (on New Invoice)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>P</kbd></td><td>Download the PDF (on New Invoice)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Enter</kbd></td><td>Add an item row (on New Invoice)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Shift</kbd>&nbsp;+&nbsp;<kbd>D</kbd></td><td>Copy the item row the cursor is in, just below it (on New Invoice)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Delete</kbd></td><td>Remove the item row the cursor is in; Undo puts it back (on New Invoice)</td></tr>
-                <tr><td><kbd>Enter</kbd></td><td>In the Item box: pick the highlighted product (on New Invoice)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Shift</kbd>&nbsp;+&nbsp;<kbd>F</kbd></td><td>Hide or show the preview (on New Invoice)</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>B</kbd></td><td>Collapse the menu to icons, or open it again</td></tr>
-                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Shift</kbd>&nbsp;+&nbsp;<kbd>L</kbd></td><td>Lock the app (when a PIN is set)</td></tr>
+                <tr><td><kbd>Alt</kbd>&nbsp;+&nbsp;<kbd>L</kbd></td><td>Open Ledgers (Accounts &amp; Statements)</td></tr>
+                <tr><td><kbd>F4</kbd></td><td>Open Cash &amp; Bank (Contra / Accounts)</td></tr>
+                <tr><td><kbd>F6</kbd></td><td>Open Receipts (Money In)</td></tr>
+                <tr><td><kbd>F7</kbd></td><td>Open Expenses (Payments)</td></tr>
+                <tr><td><kbd>F8</kbd> / <kbd>Ctrl</kbd>+<kbd>N</kbd></td><td>New Sales Invoice</td></tr>
+                <tr><td><kbd>F9</kbd></td><td>Open Purchases</td></tr>
+                <tr><td><kbd>F10</kbd></td><td>Open Financial Reports</td></tr>
+                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>K</kbd></td><td>Search or jump to any screen, party or invoice</td></tr>
+                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Alt</kbd>&nbsp;+&nbsp;<kbd>N</kbd></td><td>New purchase bill</td></tr>
+                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>S</kbd></td><td>Save the invoice (on Sales Invoice)</td></tr>
+                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>P</kbd></td><td>Download the PDF (on Sales Invoice)</td></tr>
+                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Enter</kbd></td><td>Add an item row (on Sales Invoice)</td></tr>
+                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Shift</kbd>&nbsp;+&nbsp;<kbd>D</kbd></td><td>Duplicate current item row</td></tr>
+                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Delete</kbd></td><td>Remove current item row</td></tr>
+                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Shift</kbd>&nbsp;+&nbsp;<kbd>F</kbd></td><td>Hide or show invoice preview</td></tr>
+                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>B</kbd></td><td>Collapse or expand sidebar menu</td></tr>
+                <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>Shift</kbd>&nbsp;+&nbsp;<kbd>L</kbd></td><td>Lock the app (when PIN is set)</td></tr>
                 <tr><td><kbd>Ctrl</kbd>&nbsp;+&nbsp;<kbd>/</kbd></td><td>Show or hide this list</td></tr>
                 <tr><td><kbd>Esc</kbd></td><td>Close any open modal</td></tr>
               </tbody>

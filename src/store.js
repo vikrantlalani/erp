@@ -532,8 +532,53 @@ export const deleteTermsTemplate = async (id) => {
 };
 
 // ---- Products / Inventory ----
+const _normProdKey = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+export const getExternalInventoryStatus = async () => {
+  try {
+    return await apiFetch(`${API}/ext-inventory/status`);
+  } catch {
+    return { online: false };
+  }
+};
+
 export const getAllProducts = async () => {
-  return apiFetch(`${API}/products`);
+  const [localList, extResp] = await Promise.all([
+    apiFetch(`${API}/products`).catch(() => []),
+    apiFetch(`${API}/ext-inventory/products`).catch(() => ({ online: false, products: [] })),
+  ]);
+  const extList = Array.isArray(extResp?.products) ? extResp.products : [];
+  if (!extList.length) return Array.isArray(localList) ? localList : [];
+
+  const merged = new Map();
+  const extByExtId = new Map(extList.map((p) => [p.extProductId, p]));
+  const extByBarcode = new Map(extList.filter((p) => _normProdKey(p.barcode)).map((p) => [_normProdKey(p.barcode), p]));
+  const extByName = new Map(extList.filter((p) => _normProdKey(p.name)).map((p) => [_normProdKey(p.name), p]));
+  const consumedExt = new Set();
+
+  for (const lp of (Array.isArray(localList) ? localList : [])) {
+    const ext = (lp.extProductId && extByExtId.get(lp.extProductId))
+      || (typeof lp.id === 'string' && lp.id.startsWith('ext_') && extByExtId.get(lp.id.slice(4)))
+      || (_normProdKey(lp.barcode) && extByBarcode.get(_normProdKey(lp.barcode)))
+      || (_normProdKey(lp.name) && extByName.get(_normProdKey(lp.name)));
+    if (ext) {
+      consumedExt.add(ext.extProductId);
+      merged.set(lp.id, {
+        ...lp,
+        ...ext,
+        id: lp.id,
+        hsn: lp.hsn || ext.hsn || '',
+        taxPercent: lp.taxPercent ?? ext.taxPercent ?? 18,
+        unit: lp.unit || ext.unit || 'Nos',
+      });
+    } else {
+      merged.set(lp.id, lp);
+    }
+  }
+  for (const ext of extList) {
+    if (!consumedExt.has(ext.extProductId)) merged.set(ext.id, ext);
+  }
+  return [...merged.values()].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
 };
 
 export const saveProduct = async (product) => {
@@ -667,6 +712,16 @@ export const deleteRecurring = async (id) => {
   return apiFetch(`${API}/recurring/${encodeURIComponent(id)}`, { method: 'DELETE' });
 };
 
+// ---- Rentals ----
+export const getAllRentals = async () => apiFetch(`${API}/rentals`);
+export const saveRental = async (rental) => apiFetch(`${API}/rentals`, { method: 'POST', body: JSON.stringify(rental) });
+export const deleteRental = async (id) => apiFetch(`${API}/rentals/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const recordRentalPayment = async (id, payload) => apiFetch(`${API}/rentals/${encodeURIComponent(id)}/payment`, { method: 'POST', body: JSON.stringify(payload) });
+export const saveQuickRentalReceipt = async (payload) => apiFetch(`${API}/rentals/quick-receipt`, { method: 'POST', body: JSON.stringify(payload) });
+export const getAllRentalTransfers = async () => apiFetch(`${API}/rental-transfers`);
+export const saveRentalTransfer = async (payload) => apiFetch(`${API}/rental-transfers`, { method: 'POST', body: JSON.stringify(payload) });
+export const deleteRentalTransfer = async (id) => apiFetch(`${API}/rental-transfers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
 // ---- Cash book (v1.10.83) ----
 export const getAllCashEntries = () => apiFetch(`${API}/cash-book`);
 // Returns the entry as stored (with its id).
@@ -725,6 +780,21 @@ export const trashBill = async (bill) => {
   const moves = Object.keys(returned).length > 0;
   if (moves) await saveBill({ ...bill, data: { ...bill.data, stockApplied: {}, stockReturnedOnDelete: returned } }, { overwrite: true });
   try { await deleteBill(bill.id); } catch (err) { if (moves) await saveBill(bill, { overwrite: true }).catch(() => {}); throw err; }
+  // Remove any receipts linked solely to this deleted invoice so Cash & Bank and Receipts stay accurate
+  try {
+    const receipts = await getAllReceipts();
+    const payIds = new Set((bill?.payments || []).map((p) => p?.id).filter(Boolean));
+    const payRcpNos = new Set((bill?.payments || []).map((p) => p?.receiptNo).filter(Boolean));
+    for (const r of receipts || []) {
+      const sameBill = (r.billId && r.billId === bill.id)
+        || (bill.invoiceNumber && r.againstInvoice === bill.invoiceNumber)
+        || payIds.has(r.id)
+        || (r.receiptNo && payRcpNos.has(r.receiptNo));
+      if (sameBill && !Array.isArray(r.allocations)) {
+        await deleteReceipt(r.id).catch(() => {});
+      }
+    }
+  } catch { /* non-fatal */ }
   let stockWarning = false;
   if (moves) await applyStockChanges(stockDelta(returned, {})).catch(() => { stockWarning = true; });
   // v1.10.85 - challans this invoice took over from a sales order count again.

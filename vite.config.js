@@ -58,10 +58,10 @@ export default defineConfig({
       registerType: 'prompt',
       includeAssets: ['favicon.svg', 'og-preview.png'],
       manifest: {
-        name: 'Free GST Billing Software',
-        short_name: 'GST Billing',
-        description: 'Open-source, offline GST invoicing for India and 21 other countries. Tax invoices, GSTR-1 / GSTR-3B / GSTR-2B, TDS / TCS, multi-currency, multi-account payments, recurring billing. Your data stays on your computer. Free forever.',
-        theme_color: '#1e40af',
+        name: 'Lalani ERP',
+        short_name: 'Lalani ERP',
+        description: 'Lalani ERP — Tally-style financial records, GST billing, inventory, cash & bank management, and reports for Lalani Computers.',
+        theme_color: '#0c2340',
         background_color: '#f8fafc',
         display: 'standalone',
         // display_override gives Edge / Chrome the option to render in a

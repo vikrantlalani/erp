@@ -96,13 +96,20 @@ const weakMatch = (p, r, bill) => linkedTo(r, bill)
 // A payment on a foreign-currency invoice counts the rupees received, else
 // its amount at the invoice's exchange rate (`foreign` is set on it).
 // Pass this business's records.
+const tsFromId = (id) => {
+  const m = /^(?:exp|pur|rcp|cash|tr)_(\d{13})/.exec(String(id || ''));
+  if (!m) return '';
+  const ms = Number(m[1]);
+  return Number.isFinite(ms) && ms > 1e12 && ms < 4e12 ? new Date(ms).toISOString() : '';
+};
+
 const noMoney = (mode) => /^credit-/.test(String(mode || ''));
 export function linkedMoneyLines({ bills = [], receipts = [], expenses = [], purchases = [], suppliers = [] } = {}) {
-  const paired = new Map(); // receipt -> the invoice whose payment it records
+  const paired = new Map(); // receipt -> { bill, payment }
   // Pairs a payment with a receipt not yet taken; false when there is none.
   const pair = (match) => ([bill, p]) => {
     const r = receipts.find((x) => !paired.has(x) && match(p, x, bill));
-    if (r) paired.set(r, bill);
+    if (r) paired.set(r, { bill, payment: p });
     return !!r;
   };
   // v1.10.88 - the parts of a split receipt on its invoices are that receipt's line.
@@ -129,18 +136,22 @@ export function linkedMoneyLines({ bills = [], receipts = [], expenses = [], pur
       kind: bill.invoiceType === 'credit-note' ? 'refund' : 'sale',
       date: p.date || bill.invoiceDate || '', amount,
       name: bill.clientName || bill.data?.client?.name || '', note: p.note || '', category: '',
-      at: p.recordedAt || '', mode: p.mode || '', accountId: p.accountId || '', billAccount: shownOn(bill), foreign,
+      at: p.recordedAt || bill.createdAt || '', mode: p.mode || '', accountId: p.accountId || '', billAccount: shownOn(bill), foreign,
     });
   }
   for (const r of receipts) {
     if (!inRupees(r.currency) || !(Number(r.amount) > 0)) continue;
+    const match = paired.get(r);
+    const rentalTag = r.isRentalReceipt ? (r.ledgerName || 'Rental Account') : '';
+    const noteText = [r.note, r.rentalItems && !(r.note || '').includes(r.rentalItems) ? r.rentalItems : ''].filter(Boolean).join(' · ');
     lines.push({
       key: `receipt:${r.id}`,
       source: 'receipt', view: 'receipts',
       label: [`Receipt ${r.receiptNo || ''}`.trim(), r.againstInvoice || (r.allocations || []).map((a) => a.invoiceNo).join(', ')].filter(Boolean).join(' · '),
       type: 'in', kind: 'sale', date: r.date || '', amount: r2(r.amount),
-      name: r.clientName || '', note: r.note || '', category: '', at: r.recordedAt || '',
-      mode: r.paymentMode || '', accountId: r.accountId || '', billAccount: shownOn(paired.get(r)), foreign: false,
+      name: r.clientName || '', note: noteText, category: rentalTag,
+      at: r.recordedAt || r.createdAt || match?.payment?.recordedAt || match?.bill?.createdAt || tsFromId(r.id),
+      mode: r.paymentMode || '', accountId: r.accountId || '', billAccount: shownOn(match?.bill), foreign: false,
     });
   }
   for (const e of expenses) {
@@ -153,7 +164,9 @@ export function linkedMoneyLines({ bills = [], receipts = [], expenses = [], pur
       type: 'out', kind: 'expense', date: e.date || '', amount: r2(paid),
       name: e.vendorName || e.description || '',
       note: [e.vendorName ? e.description : '', e.note].filter(Boolean).join(' · '),
-      category: e.category || '', at: '', mode: e.paymentMode || '', accountId: e.accountId || '', billAccount: '', foreign: false,
+      category: e.category || '',
+      at: e.recordedAt || e.createdAt || tsFromId(e.id),
+      mode: e.paymentMode || '', accountId: e.accountId || '', billAccount: '', foreign: false,
     });
   }
   for (const p of purchases) {
@@ -164,7 +177,9 @@ export function linkedMoneyLines({ bills = [], receipts = [], expenses = [], pur
         source: 'purchase', view: 'purchases', label: `Purchase bill ${p.invoiceNumber || p.id} payment`,
         type: 'out', kind: 'supplier', date: x.date || p.date || '', amount: r2(x.amount),
         name: p.supplierName || '', note: [x.reference, x.note].filter(Boolean).join(' · '),
-        category: '', at: x.recordedAt || '', mode: x.mode || '', accountId: x.accountId || '', billAccount: '', foreign: false,
+        category: '',
+        at: x.recordedAt || p.recordedAt || p.createdAt || tsFromId(p.id),
+        mode: x.mode || '', accountId: x.accountId || '', billAccount: '', foreign: false,
       });
     }
   }
@@ -197,9 +212,19 @@ export const ownCashLines = (entries = []) => entries.map((e) => ({
 }));
 
 const signed = (l) => (l.type === 'out' ? -l.amount : l.amount);
-// Same day: in the order entered where known, money in before money out otherwise.
-const byDate = (a, b) => a.date.localeCompare(b.date) || String(a.at).localeCompare(String(b.at))
-  || (a.type === b.type ? 0 : a.type === 'in' ? -1 : 1) || a.key.localeCompare(b.key);
+// Strictly chronological order: by date, then exact timestamp (`at`), regardless of In vs Out.
+const cmpAt = (a, b) => {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (!sa && !sb) return 0;
+  if (!sa) return 1;
+  if (!sb) return -1;
+  const ta = Date.parse(sa);
+  const tb = Date.parse(sb);
+  if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+  return sa.localeCompare(sb);
+};
+const byDate = (a, b) => a.date.localeCompare(b.date) || cmpAt(a.at, b.at) || a.key.localeCompare(b.key);
 
 // Money in and out, and the change, of some lines.
 export function cashTotals(lines) {

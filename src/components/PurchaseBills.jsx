@@ -2,7 +2,8 @@ import { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
 import { ShoppingCart, Plus, Edit3, Trash2, Search, X, Save, Download, Wand2, Eye, ClipboardList, IndianRupee, RotateCcw, FileText, CheckCircle, UserPlus, ArrowLeft } from 'lucide-react';
 import HelpButton from './HelpButton';
 import PageHeader, { BarButton } from './PageHeader';
-import { getAllPurchases, savePurchase, deletePurchase, getAllProducts, saveProduct, getProfile, getEnabledModules, getAllPurchaseOrders, savePurchaseOrder, getNextPoNumber, getAllDebitNotes, saveDebitNote } from '../store';
+import { getAllPurchases, savePurchase, deletePurchase, getAllProducts, saveProduct, getProfile, getEnabledModules, getAllPurchaseOrders, savePurchaseOrder, getNextPoNumber, getAllDebitNotes, saveDebitNote, getAllClients } from '../store';
+import { ledgerTypeOf } from '../utils/ledgerTypes';
 import { formatCurrency, getFYOptions, belongsToProfile, isUnassignedToBusiness, isInterstateSupply, localToday, roundQty, splitPurchaseTax, isModuleEnabled, businessKeyOf, getAllUnits, TDS_SECTIONS_2025, tdsSectionsFor, movedSection, sectionShort } from '../utils';
 import { purchaseTdsFor } from '../utils/tdsRules';
 import PurchaseTdsFields from './PurchaseTdsFields';
@@ -19,10 +20,9 @@ import { confirmAction, promptAction } from './ConfirmModal';
 import { useCostCentres } from './useCostCentres';
 import { CostCentreSelect, CostCentreFilter } from './CostCentrePicker';
 import { matchesCentre, centreFields } from '../utils/costCentres';
-import { PURCHASE_STATUS_LABEL, OVERPAY_SLACK, purchaseStatus, purchaseBalance, purchasePaid, purchaseOwed, purchaseRcmTax, hasPurchasePayments, withPurchasePayments, markPurchasePaid, markPurchaseUnpaid, purchasePaymentModeName, purchasePaymentDue, supplierOpeningDue } from '../utils/purchasePayments';
+import { PURCHASE_STATUS_LABEL, OVERPAY_SLACK, purchaseStatus, purchaseBalance, purchasePaid, purchaseOwed, purchaseRcmTax, hasPurchasePayments, withPurchasePayments, markPurchasePaid, markPurchaseUnpaid, purchasePaymentModeName, supplierOpeningDue } from '../utils/purchasePayments';
 import PurchasePaymentModal from './PurchasePaymentModal';
 import DebitNotesList, { ReturnToSupplierModal } from './DebitNotes';
-import { askPaidMode } from './askPaidMode';
 // v1.10.88 - Undo after a delete, and tick boxes with a bar of bulk actions.
 import { toastUndo } from './undoToast';
 import BulkBar, { useTicks, bulkBtn, TickAllTh, TickTd } from './BulkBar';
@@ -114,7 +114,7 @@ const PAYMENT_STATUS_COLORS = {
 // v1.10.86 (#199) - a new product's id, made here so the bill's line can keep it.
 const newProductId = () => 'prod_' + Date.now() + Math.random().toString(16).slice(2, 8);
 
-const emptyItem = { name: '', hsn: '', quantity: 1, unit: '', rate: 0, taxPercent: 18, cessPercent: 0, _auto: { taxPercent: 18 } };
+const emptyItem = { name: '', hsn: '', quantity: 1, rentalQty: 0, unit: '', rate: 0, taxPercent: 18, cessPercent: 0, _auto: { taxPercent: 18 } };
 
 
 const emptyForm = {
@@ -127,7 +127,8 @@ const emptyForm = {
   invoiceNumber: '', // the supplier's bill number (GST returns use this one)
   voucherNumber: '', // v1.10.87 (#194) - our own purchase number, PUR/26-27/0001
   items: [{ ...emptyItem }],
-  paymentStatus: 'Unpaid',
+  paymentStatus: 'Paid',
+  purchaseLedgerId: '',
   interstate: false, // true ⇒ supplier charged IGST; false ⇒ CGST + SGST. Routes ITC correctly in GSTR-3B.
   reverseCharge: false, // v1.10.86 - you pay the GST yourself (GSTR-3B 3.1(d)); off for every older bill
   applyRoundOff: false, // off by default — purchase bill totals are usually pre-rounded by the supplier. Users with suppliers that don't pre-round can opt in here.
@@ -200,6 +201,7 @@ const purchaseTdsFields = (form, taxable, purchases = [], editingId = null) => {
 // (App remounts the screen when the menu item changes).
 export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } = {}) {
   const [purchases, setPurchases] = useState([]);
+  const [ledgers, setLedgers] = useState([]);
   // v1.10.65 (#58 item 3) — the business these records belong to.
   const [ownerProfile, setOwnerProfile] = useState(null);
   // v1.10.54 (#42) — the Products & Services master, used to seed item
@@ -345,13 +347,20 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
 
   const loadPurchases = async () => {
     try {
-      const [rows, prof, pos, dns, sups] = await Promise.all([
+      const [rows, prof, pos, dns, sups, clis] = await Promise.all([
         getAllPurchases(),
         getProfile().catch(() => null),
         poEnabled ? getAllPurchaseOrders().catch(() => []) : [],
         getAllDebitNotes().catch(() => []),
         getAllSuppliers().catch(() => []), // v1.10.87 (#194)
+        getAllClients().catch(() => []),
       ]);
+      const loadedLedgers = (clis || []).filter(r => belongsToProfile(r, prof));
+      setLedgers(loadedLedgers);
+      const firstPur = loadedLedgers.find(l => ledgerTypeOf(l) === 'Purchase Accounts');
+      if (firstPur) {
+        setForm(prev => (prev.purchaseLedgerId || editingId ? prev : { ...prev, purchaseLedgerId: firstPur.id, paymentStatus: 'Paid' }));
+      }
       setSuppliers((sups || []).filter(r => belongsToProfile(r, prof)));
       setOwnerProfile(prof);
       // v1.10.65 (#58 item 3) — show only this business's records. Anything
@@ -430,9 +439,17 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
     .reduce((acc, t) => ({ total: acc.total + t.total, tax: acc.tax + t.tax }), { total: 0, tax: 0 });
   const canReturn = (p) => returnableLines(p, debitNotes).some(l => l.left > 0);
 
+  const defaultPurchaseLedger = ledgers.find(l => ledgerTypeOf(l) === 'Purchase Accounts') || null;
+
   const openAdd = () => {
     const date = localToday();
-    openForm({ ...emptyForm, date, voucherNumber: freshVoucher(date), items: [{ ...emptyItem }] });
+    openForm({
+      ...emptyForm,
+      date,
+      voucherNumber: freshVoucher(date),
+      ...(defaultPurchaseLedger ? { purchaseLedgerId: defaultPurchaseLedger.id, paymentStatus: 'Paid' } : {}),
+      items: [{ ...emptyItem }],
+    });
   };
 
   const openEdit = (purchase) => {
@@ -445,6 +462,7 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
       voucherNumber: purchase.voucherNumber || '', // v1.10.87 (#194) - '' on a bill saved before
       items: purchase.items && purchase.items.length > 0 ? purchase.items.map(i => ({ ...i })) : [{ ...emptyItem }],
       paymentStatus: purchase.paymentStatus || 'Unpaid',
+      purchaseLedgerId: purchase.purchaseLedgerId || purchase.ledgerId || '',
       interstate: !!purchase.interstate,
       reverseCharge: !!purchase.reverseCharge, // v1.10.86
       // Detect round-off from older entries: if roundOff field exists and is
@@ -944,6 +962,9 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
         ...(i.productId ? { productId: i.productId } : {}),
         hsn: (i.hsn || '').trim(),
         quantity: parseFloat(i.quantity) || 0,
+        ...(Math.min(parseFloat(i.quantity) || 0, Math.max(0, Math.round(Number(i.rentalQty) || 0))) > 0
+          ? { rentalQty: Math.min(parseFloat(i.quantity) || 0, Math.max(0, Math.round(Number(i.rentalQty) || 0))) }
+          : {}),
         rate: parseFloat(i.rate) || 0,
         taxPercent: parseFloat(i.taxPercent) || 0,
         cessPercent: parseFloat(i.cessPercent) || 0,
@@ -991,6 +1012,10 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
         applyRoundOff: !!form.applyRoundOff,
         roundOff: totals.roundOff,
         paymentStatus: form.paymentStatus,
+        ...(form.purchaseLedgerId ? {
+          purchaseLedgerId: form.purchaseLedgerId,
+          purchaseLedgerName: (ledgers.find(l => l.id === form.purchaseLedgerId)?.name) || '',
+        } : {}),
         interstate: !!form.interstate,
         // v1.10.86 - written only when ticked, so an unticked bill is saved as before.
         ...(form.reverseCharge ? { reverseCharge: true } : {}),
@@ -1010,10 +1035,8 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
           return;
         }
       } else if (form.paymentStatus === 'Paid' && (before?.paymentStatus || 'Unpaid') !== 'Paid') {
-        // v1.10.85 (#184) - how it was paid: Cash reaches the Cash book.
-        const mode = purchasePaymentDue(purchaseFields) > 0.005 ? await askPaidMode('How was this bill paid?') : 'other';
-        if (!mode) return;
-        purchase = markPurchasePaid(purchaseFields, localToday(), new Date(), mode);
+        // Unified Cash & Bank: mark Paid immediately without prompting Cash vs Bank.
+        purchase = markPurchasePaid(purchaseFields, purchaseFields.date || localToday(), new Date(), 'cash-bank');
       }
       // v1.10.29 - items on a purchase bill go into Products: an existing
       // product gets the quantity and the latest cost (its selling price is
@@ -1066,13 +1089,7 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
   const changePaymentStatus = async (purchase, paymentStatus) => {
     if (purchaseStatus(purchase) === paymentStatus) return;
     if (paymentStatus === 'Partial') { setPayPurchase(purchase); return; }
-    // v1.10.85 (#184) - Paid asks how it was paid (Cash reaches the Cash book).
-    let mode = 'other';
-    if (paymentStatus === 'Paid' && purchasePaymentDue(purchase) > 0.005) {
-      mode = await askPaidMode('How was this bill paid?');
-      if (!mode) { loadPurchases(); return; }
-    }
-    const next = paymentStatus === 'Paid' ? markPurchasePaid(purchase, localToday(), new Date(), mode) : markPurchaseUnpaid(purchase);
+    const next = paymentStatus === 'Paid' ? markPurchasePaid(purchase, localToday(), new Date(), 'cash-bank') : markPurchaseUnpaid(purchase);
     try {
       await savePurchase(next);
       const now = purchaseStatus(next);
@@ -1167,12 +1184,7 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
   const bulkMarkPaid = async () => {
     const sel = ticks.picked.filter(p => purchaseStatus(p) !== 'Paid');
     if (!sel.length) { toast('The ticked bills are already paid', 'info'); return; }
-    // One answer for all of them: how they were paid (the last way offered first).
-    let mode = 'other';
-    if (sel.some(p => purchasePaymentDue(p) > 0.005)) {
-      mode = await askPaidMode(`How were these ${sel.length} bills paid?`);
-      if (!mode) return;
-    }
+    const mode = 'cash-bank';
     setBulkBusy(true);
     let failed = 0, firstError = '';
     for (const p of sel) {
@@ -1359,20 +1371,7 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
   };
   // Suppliers named on bills saved before that (or imported) and not in the list.
   const billSuppliers = supplierChoices.filter(s => !s.saved);
-  const addingSuppliers = useRef(false); // a double click added them twice
-  const addBillSuppliers = async () => {
-    if (addingSuppliers.current) return;
-    addingSuppliers.current = true;
-    let added = 0;
-    try {
-      for (const s of billSuppliers) { await saveSupplier(supplierRecord(s)); added += 1; }
-      toast(`${added} supplier${added === 1 ? '' : 's'} added from your bills`, 'success');
-    } catch {
-      toast(`${added} added, then saving stopped. Try again.`, 'error');
-    }
-    await loadPurchases();
-    addingSuppliers.current = false;
-  };
+  void billSuppliers;
 
   // v1.10.76 (#82) - a full supplier GSTIN sets "Inter-state" from the two
   // states, the way sales invoices already work it out. The box stays
@@ -1586,7 +1585,7 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
                 <label className="form-label">Expected delivery</label>
                 <input type="date" className="form-input" value={form.expectedDate} onChange={e => updateField('expectedDate', e.target.value)} />
               </div>
-            ) : (
+            ) : (<>
             <div className="form-group">
               <label className="form-label">Payment Status <HelpButton title="Paying suppliers" doc="purchases#payment-status" size={13} /></label>
               {/* v1.10.83 (#123) - with payments recorded, they decide the
@@ -1599,11 +1598,33 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
                 </div>
               ) : (
                 <select className="form-input" value={form.paymentStatus} onChange={e => updateField('paymentStatus', e.target.value)}>
-                  {PAYMENT_STATUSES.filter(s => s !== 'Partial' || form.paymentStatus === 'Partial').map(s => <option key={s} value={s}>{PURCHASE_STATUS_LABEL[s]}</option>)}
+                  {PAYMENT_STATUSES.filter(s => s !== 'Partial' || form.paymentStatus === 'Partial').map(s => <option key={s} value={s}>{s === 'Paid' ? 'Paid (Reflect in Cash & Bank now)' : PURCHASE_STATUS_LABEL[s]}</option>)}
                 </select>
               )}
             </div>
+            {ledgers.length > 0 && (
+              <div className="form-group">
+                <label className="form-label" htmlFor="purchase-ledger-select">Purchase / Expense Ledger</label>
+                <select
+                  id="purchase-ledger-select"
+                  className="form-input"
+                  value={form.purchaseLedgerId || ''}
+                  onChange={e => {
+                    const id = e.target.value;
+                    const chosen = ledgers.find(l => l.id === id);
+                    const t = chosen ? ledgerTypeOf(chosen) : '';
+                    const autoPaid = ['Purchase Accounts', 'Cash-in-Hand', 'Bank Accounts', 'Direct Expenses', 'Indirect Expenses'].includes(t);
+                    setForm(prev => ({ ...prev, purchaseLedgerId: id, ...(autoPaid && !editingId ? { paymentStatus: 'Paid' } : {}) }));
+                  }}
+                >
+                  <option value="">Default Purchase Account</option>
+                  {ledgers.filter(l => ['Purchase Accounts', 'Direct Expenses', 'Indirect Expenses', 'Cash-in-Hand', 'Bank Accounts', 'Sundry Creditors'].includes(ledgerTypeOf(l))).map(l => (
+                    <option key={l.id} value={l.id}>{l.name} ({ledgerTypeOf(l)})</option>
+                  ))}
+                </select>
+              </div>
             )}
+            </>)}
             <div className="form-group">
               <label className="form-label">Supplier Name *</label>
               {/* v1.10.50 (#39) — recall previously used suppliers; a
@@ -1779,6 +1800,25 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
                         onFocus={e => e.target.select()}
                         onChange={e => updateItem(idx, 'quantity', e.target.value)} />
                     </div>
+                    {!isPo && (
+                      <div className="form-group pi-qty" title="Units kept aside for rental (posts Rental Dr to Purchase Cr & allocates rental stock in Inventory)">
+                        <label className="form-label">For Rental</label>
+                        <input
+                          type="number"
+                          className="form-input"
+                          value={item.rentalQty ?? 0}
+                          min="0"
+                          max={Math.max(0, Number(item.quantity) || 0)}
+                          step="1"
+                          onFocus={e => e.target.select()}
+                          onChange={e => {
+                            const maxQ = Math.max(0, Math.floor(Number(item.quantity) || 0));
+                            const val = Math.max(0, Math.min(maxQ, Math.round(Number(e.target.value) || 0)));
+                            updateItem(idx, 'rentalQty', val);
+                          }}
+                        />
+                      </div>
+                    )}
                     {(() => {
                       // v1.10.85 (#148) - a product with a second unit: pick Pcs or Box.
                       const linked = findLineProduct(products, item); // v1.10.86 (#199)
@@ -2049,15 +2089,10 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
             <ClipboardList size={16} /> Purchase orders
           </button>
         )}
-        <button className={`btn ${tab === 'returns' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab('returns')} aria-pressed={tab === 'returns'} title="Show goods returned to suppliers (debit notes)">
+        <button className={`btn ${tab === 'returns' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab('returns')} aria-pressed={tab === 'returns'} title="Show goods returned (debit notes)">
           <RotateCcw size={16} /> Returns{debitNotes.length > 0 ? ` (${debitNotes.length})` : ''}
         </button>
-        {/* v1.10.87 (#194) - suppliers saved by hand, listed first on a bill. */}
-        <button className={`btn ${tab === 'suppliers' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab('suppliers')} aria-pressed={tab === 'suppliers'} title="Show your saved suppliers">
-          <Users size={16} /> Suppliers
-        </button>
       </div>
-      {tab === 'suppliers' && <SuppliersTab suppliers={suppliers} ownerProfile={ownerProfile} onChanged={loadPurchases} fromBills={billSuppliers.length} onAddFromBills={addBillSuppliers} />}
 
       {statementFor !== null && (
         <SupplierStatement purchases={purchases} debitNotes={debitNotes} saved={suppliers} profile={ownerProfile}

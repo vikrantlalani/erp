@@ -1,8 +1,8 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Users, Search, FileText, ChevronDown, ChevronUp, Trash2, X, MessageCircle, Mail, Plus, Edit3, Copy, Upload, Download, Eye, IndianRupee, Send, UserPlus } from 'lucide-react';
+import { BookOpen, Search, FileText, ChevronDown, ChevronUp, Trash2, X, MessageCircle, Mail, Plus, Edit3, Copy, Upload, Download, Eye, IndianRupee, Send } from 'lucide-react';
 import HelpButton from './HelpButton';
 import PageHeader, { BarButton } from './PageHeader';
-import { getAllClients, getAllBills, deleteClient, saveClient, saveBill, getProfile, deleteReceipt, trashBill, getAllReceipts } from '../store';
+import { getAllClients, getAllBills, deleteClient, saveClient, saveBill, getProfile, deleteReceipt, trashBill, getAllReceipts, getAllPurchases, getAllExpenses, getAllRentalTransfers } from '../store';
 import { formatCurrency, INVOICE_TYPES, markPaidPatch, markUnpaidPatch, salesSign, countsAsSales, isCancelledBill, amountDue, localToday, parseLocalDate, belongsToProfile, businessKeyOf } from '../utils';
 import { getPrintSettings } from '../utils/printSettings';
 import { sendPdfOnWhatsApp, invoiceShareMessage, openWhatsAppShare } from '../utils/share';
@@ -41,6 +41,7 @@ import CsvListImport from './CsvListImport';
 import { clientsCsvToList, CLIENTS_SAMPLE } from '../utils/listCsv';
 // v1.10.86 - the client cards' "Sort by", remembered in this browser.
 import { useListSort, sortRows } from '../utils/listPrefs';
+import { LEDGER_FILTER_TABS, ledgerTypeOf, matchesLedgerFilter, buildTallyVoucherRows } from '../utils/ledgerTypes';
 
 // [value, label, sort]; the first (no sort) is the usual order: most owed first.
 const CLIENT_SORTS = [
@@ -72,6 +73,11 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
   // v1.10.85 (#157) - receipts (for the payment history), the PDF being
   // previewed, and "Show items" on the statement (#148 item 6, off by default).
   const [receipts, setReceipts] = useState([]);
+  const [purchases, setPurchases] = useState([]);
+  const [expenses, setExpenses] = useState([]);
+  const [rentalTransfers, setRentalTransfers] = useState([]);
+  const [accountFilter, setAccountFilter] = useState('all');
+  const [ledgerViewTab, setLedgerViewTab] = useState('statement');
   const [pdfPreview, setPdfPreview] = useState(null);
   const [showItems, setShowItems] = useState(false);
   // v1.10.86 - View on an invoice row: the invoice as it prints (as on the Dashboard).
@@ -79,6 +85,7 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
   // v1.10.86 (#202) - a saved client by the name key (case and spaces do not
   // count), so "abc traders" on a bill is the saved "ABC Traders".
   const savedByKey = useMemo(() => new Map(clients.map((c) => [clientKey(c.name), c])), [clients]);
+  const savedById = useMemo(() => new Map(clients.filter((c) => c.id).map((c) => [c.id, c])), [clients]);
   const savedFor = (name) => savedByKey.get(clientKey(name));
 
   useEffect(() => {
@@ -89,13 +96,13 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
     try {
       const [c, b, prof] = await Promise.all([getAllClients(), getAllBills(), getProfile().catch(() => null)]);
       setClients(c);
-      // v1.10.85 - the business you are working in only (as the Dashboard and
-      // Receipts): the card's Outstanding, the credit-limit mark, the
-      // statements and the payment history all agree. Clients stay shared.
       setBills((b || []).filter((x) => belongsToProfile(x, prof)));
       getAllReceipts().then((r) => setReceipts((r || []).filter((x) => belongsToProfile(x, prof)))).catch(() => {});
+      getAllPurchases().then((p) => setPurchases((p || []).filter((x) => belongsToProfile(x, prof)))).catch(() => {});
+      getAllExpenses().then((e) => setExpenses((e || []).filter((x) => belongsToProfile(x, prof)))).catch(() => {});
+      getAllRentalTransfers().then((t) => setRentalTransfers(Array.isArray(t) ? t : [])).catch(() => {});
     } catch {
-      toast('Failed to load data', 'error');
+      toast('Failed to load ledgers', 'error');
     }
   };
 
@@ -492,7 +499,8 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
   const billsByClient = useMemo(() => {
     const map = new Map();
     for (const b of bills) {
-      const key = clientKey(b.clientName);
+      const linked = b.ledgerId ? savedById.get(b.ledgerId) : null;
+      const key = clientKey(linked?.name || b.clientName);
       let arr = map.get(key);
       if (!arr) { arr = []; map.set(key, arr); }
       arr.push(b);
@@ -501,7 +509,7 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
       arr.sort((a, b) => new Date(b.invoiceDate) - new Date(a.invoiceDate));
     }
     return map;
-  }, [bills]);
+  }, [bills, savedById]);
 
   const statsByClient = useMemo(() => {
     const map = new Map();
@@ -694,9 +702,6 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
     }
   };
 
-  // Get all unique client names from bills (includes unsaved clients)
-  // v1.10.86 (#202) - one row per name key: the saved client's name first, so
-  // "abc traders " on a bill never makes a second row for "ABC Traders".
   const allClientNames = (() => {
     const byKey = new Map();
     for (const n of [...clients.map(c => c.name), ...bills.map(b => b.clientName)]) {
@@ -706,9 +711,21 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
     return [...byKey.values()];
   })();
 
+  const filteredByGroup = allClientNames.filter((name) => {
+    const ledger = savedFor(name) || { name, accountType: 'Sundry Debtors' };
+    return matchesLedgerFilter(ledger, accountFilter);
+  });
+
   const filteredClients = search.trim()
-    ? allClientNames.filter(name => name.toLowerCase().includes(search.toLowerCase()))
-    : allClientNames;
+    ? filteredByGroup.filter((name) => {
+      const q = search.toLowerCase();
+      const ledger = savedFor(name);
+      return name.toLowerCase().includes(q)
+        || String(ledger?.alias || '').toLowerCase().includes(q)
+        || String(ledger?.gstin || '').toLowerCase().includes(q)
+        || String(ledger?.accountType || '').toLowerCase().includes(q);
+    })
+    : filteredByGroup;
 
   // Sort by outstanding amount
   const { sort: clientSort, setSort: setClientSort } = useListSort('clients', ['name', 'billed', 'recent']);
@@ -724,13 +741,13 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
 
   const handleDeleteClient = async (id) => {
     if (await confirmAction({
-      title: 'Remove this saved client?',
-      message: 'Their existing invoices stay untouched — this only removes them from your saved clients list. You can add them again anytime.',
-      confirmLabel: 'Remove',
+      title: 'Delete this ledger?',
+      message: 'Existing invoices and vouchers stay untouched — this removes the ledger master record.',
+      confirmLabel: 'Delete',
       tone: 'danger',
     })) {
       await deleteClient(id);
-      toast('Client removed', 'success');
+      toast('Ledger removed', 'success');
       loadData();
     }
   };
@@ -792,16 +809,16 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
   const [showImport, setShowImport] = useState(false);
 
   const handleModalSave = async (formData) => {
-    if (!formData.name.trim()) { toast('Client name is required', 'warning'); return; }
+    if (!formData.name.trim()) { toast('Ledger name is required', 'warning'); return; }
     try {
       const data = { ...formData };
       if (editingClientId) data.id = editingClientId;
       await saveClient(data);
-      toast(editingClientId ? 'Client updated' : 'Client added', 'success');
+      toast(editingClientId ? 'Ledger updated' : 'Ledger created', 'success');
       closeForm();
       loadData();
     } catch {
-      toast('Failed to save client', 'error');
+      toast('Failed to save ledger', 'error');
     }
   };
 
@@ -840,25 +857,24 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
 
   return (
     <div className="dashboard-container">
-      {/* v1.10.86 - in the top bar: Import CSV and Add Client as icons. */}
       <PageHeader
-        title="Clients"
-        help={{ title: 'Clients — how to use', doc: 'clients' }}
-        subtitle="Client-wise invoice ledger and outstanding"
+        title="Ledgers"
+        help={{ title: 'Ledgers — how to use', doc: 'clients' }}
+        subtitle="Chart of accounts, party ledgers & Tally-style voucher statements"
+        meta={`${allClientNames.length} ledger${allClientNames.length === 1 ? '' : 's'}`}
         secondary={<>
-          <BarButton icon={Upload} label="Import CSV" onClick={() => setShowImport(true)}
-            title="Import CSV: add clients from a CSV, an Excel file (.xlsx, such as Vyapar's) or Tally's masters export (.xml)" />
-          <BarButton icon={FileText} label="New Invoice" onClick={onNew} />
+          <BarButton icon={Upload} label="Import CSV / Tally XML" onClick={() => setShowImport(true)}
+            title="Import ledgers from CSV, Excel or Tally XML masters" />
+          <BarButton icon={FileText} label="Sales Invoice" onClick={onNew} />
         </>}
-        primary={<button title="Add a new client to your saved clients" className="btn btn-primary" onClick={() => openAddClient()}><UserPlus size={18} /> Add Client</button>}
+        primary={<button title="Create a new ledger and choose its account type" className="btn btn-primary" onClick={() => openAddClient()}><Plus size={18} /> Create Ledger</button>}
       />
 
       {showImport && (
-        <CsvListImport what="clients" sample={CLIENTS_SAMPLE} sampleName="Clients-sample.csv" doc="clients#import-csv"
-          intro="One client per row: Name (required), GSTIN, Phone, Email, Address, State and Opening Balance (optional)."
+        <CsvListImport what="ledgers" sample={CLIENTS_SAMPLE} sampleName="Ledgers-sample.csv" doc="clients#import-csv"
+          intro="One ledger per row: Name (required), GSTIN, Phone, Email, Address, State and Opening Balance (optional)."
           parse={(rows) => {
             const r = clientsCsvToList(rows, clients, localToday());
-            // v1.10.86 (#214) - an opening balance is with the business you are in.
             const biz = businessKeyOf(profileForStatement);
             return { list: r.clients.map((c) => (c.openingBalance ? { ...c, openingBalanceBusiness: biz } : c)), skipped: r.skipped, errors: r.errors };
           }}
@@ -889,11 +905,25 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
         />
       )}
 
+      {/* Account Group Filter Tabs */}
+      <div className="erp-ledger-filters" role="tablist" aria-label="Filter ledgers by account group" style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.85rem' }}>
+        {LEDGER_FILTER_TABS.map(([id, label]) => {
+          const active = accountFilter === id;
+          return (
+            <button key={id} type="button" role="tab" aria-selected={active}
+              className={`erp-report-pill${active ? ' active' : ''}`}
+              onClick={() => setAccountFilter(id)}>
+              {label}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Search */}
       <div className="glass-panel p-4 mb-6 client-search-bar">
-        <div className="search-box" style={{ maxWidth: '400px' }}>
+        <div className="search-box" style={{ maxWidth: '420px' }}>
           <Search size={16} className="search-icon" />
-          <input type="text" placeholder="Search clients..." value={search}
+          <input type="text" placeholder="Search ledger name, alias, GSTIN or account type..." value={search}
             onChange={e => setSearch(e.target.value)} className="search-input" />
           {search && <button title="Clear the search" className="icon-btn" onClick={() => setSearch('')}><X size={14} /></button>}
         </div>
@@ -905,14 +935,14 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
         </label>
       </div>
 
-      {/* Client cards */}
+      {/* Ledger cards */}
       {sortedClients.length === 0 ? (
         <div className="glass-panel p-6">
           <div className="empty-state">
-            <Users size={48} />
-            <p>No clients found.</p>
-            <button title="Add your first client" className="btn btn-secondary" onClick={() => openAddClient()} style={{ marginTop: '0.5rem' }}>
-              <Plus size={16} /> Add Your First Client
+            <BookOpen size={48} />
+            <p>No ledgers found in this group.</p>
+            <button title="Create your first ledger" className="btn btn-primary" onClick={() => openAddClient()} style={{ marginTop: '0.5rem' }}>
+              <Plus size={16} /> Create Ledger
             </button>
           </div>
         </div>
@@ -921,34 +951,42 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
           {sortedClients.map(clientName => {
             const stats = getClientStats(clientName);
             const savedClient = savedFor(clientName);
+            const accountType = ledgerTypeOf(savedClient);
             const isExpanded = expandedClient === clientName;
             const clientBills = isExpanded ? getClientBills(clientName) : [];
-            // v1.10.84 (#129) - how often the customer came, and when last.
+            const ledgerObj = savedClient || { name: clientName, accountType };
+            const tallyStmt = buildTallyVoucherRows(ledgerObj, { bills, receipts, purchases, expenses, rentalTransfers, opening: stats.opening });
+            const closing = tallyStmt.closingBalance;
+            const hasNonSalesVouchers = accountType !== 'Sundry Debtors' || tallyStmt.rows.some((r) => r.voucherType === 'Purchase' || r.voucherType === 'Payment' || r.voucherType === 'Transfer');
+            const cardTotalDr = hasNonSalesVouchers ? tallyStmt.totalDebit : stats.total;
+            const cardTotalCr = hasNonSalesVouchers ? tallyStmt.totalCredit : stats.paid;
+            const cardBalance = hasNonSalesVouchers ? closing : stats.unpaid;
             const visits = clientVisits(getClientBills(clientName));
-            // v1.10.85 - what they owe this business, against their credit limit.
             const limit = Number(savedClient?.creditLimit) || 0;
             const overLimit = limit > 0 && stats.unpaid > limit + 0.005;
 
             return (
               <div key={clientName} className="glass-panel mb-4" style={{ overflow: 'hidden' }}>
-                {/* Client header */}
-                <div className="client-card-header" title={isExpanded ? `Close ${clientName}'s account` : `Open ${clientName}'s account`} onClick={() => setExpandedClient(isExpanded ? null : clientName)}>
+                {/* Ledger header */}
+                <div className="client-card-header" title={isExpanded ? `Close ${clientName}'s ledger` : `Open ${clientName}'s ledger`} onClick={() => setExpandedClient(isExpanded ? null : clientName)}>
                   <div className="client-card-info">
                     <div className="client-avatar">
                       {clientName.charAt(0).toUpperCase()}
                     </div>
                     <div>
-                      <h3 className="client-card-name">
-                        {clientName}
+                      <h3 className="client-card-name" style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        <span>{clientName}</span>
+                        <span className="erp-ledger-type-badge">{accountType}</span>
                         {overLimit && (
                           <span className="type-badge" title={`Owes more than the credit limit of ${formatCurrency(limit)}`}
-                            style={{ marginLeft: 8, color: '#dc2626', background: '#fef2f2', borderColor: '#fecaca', fontSize: '0.68rem', verticalAlign: 'middle' }}>
+                            style={{ color: '#dc2626', background: '#fef2f2', borderColor: '#fecaca', fontSize: '0.68rem' }}>
                             Over credit limit
                           </span>
                         )}
                       </h3>
                       <p className="client-card-meta">
-                        {stats.count} invoice{stats.count !== 1 ? 's' : ''}
+                        {tallyStmt.rows.length} voucher{tallyStmt.rows.length !== 1 ? 's' : ''}
+                        {savedClient?.alias ? ` | Alias: ${savedClient.alias}` : ''}
                         {savedClient?.state ? ` | ${savedClient.state}` : ''}
                         {savedClient?.gstin ? ` | ${savedClient.gstin}` : ''}
                         {savedClient?.phone ? ` | ${savedClient.phone}` : ''}
@@ -962,21 +1000,17 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
                   </div>
                   <div className="client-card-stats">
                     <div className="client-stat">
-                      <span className="client-stat-label">Total</span>
-                      <span className="client-stat-value">{formatCurrency(stats.total)}</span>
+                      <span className="client-stat-label">Debit (Dr)</span>
+                      <span className="client-stat-value">{formatCurrency(cardTotalDr)}</span>
                     </div>
                     <div className="client-stat">
-                      <span className="client-stat-label">Paid</span>
-                      <span className="client-stat-value" style={{ color: '#059669' }}>{formatCurrency(stats.paid)}</span>
+                      <span className="client-stat-label">Credit (Cr)</span>
+                      <span className="client-stat-value" style={{ color: '#059669' }}>{formatCurrency(cardTotalCr)}</span>
                     </div>
                     <div className="client-stat">
-                      {/* v1.10.23 — surface overpayment explicitly (was
-                          hidden as "Outstanding: ₹0" when paid > total). */}
-                      <span className="client-stat-label">
-                        {stats.unpaid < -0.005 ? 'Overpaid' : 'Outstanding'}
-                      </span>
-                      <span className="client-stat-value" style={{ color: stats.unpaid > 0.005 ? '#dc2626' : (stats.unpaid < -0.005 ? '#0369a1' : '#059669') }}>
-                        {formatCurrency(Math.abs(stats.unpaid))}
+                      <span className="client-stat-label">Closing Balance</span>
+                      <span className="client-stat-value" style={{ color: cardBalance > 0.005 ? '#dc2626' : (cardBalance < -0.005 ? '#0369a1' : '#059669') }}>
+                        {formatCurrency(Math.abs(cardBalance))}{Math.abs(cardBalance) > 0.005 ? (cardBalance > 0 ? ' Dr' : ' Cr') : ''}
                       </span>
                     </div>
                     <div style={{ marginLeft: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
@@ -985,52 +1019,59 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
                   </div>
                 </div>
 
-                {/* Expanded: invoice list */}
+                {/* Expanded: Tally Voucher Statement & Invoices */}
                 {isExpanded && (
                   <div className="client-invoices">
-                    {/* Action bar — v1.10.86: quick actions for this client on the
-                        left (new invoice, record payment, reminder), the
-                        Statement + Aging PDFs on the right; wraps on a phone. */}
                     <div style={{ padding: '0.75rem 1.5rem', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'inline-flex', gap: '0.35rem', marginRight: '0.5rem' }} role="tablist">
+                        <button type="button" className={`btn ${ledgerViewTab === 'statement' ? 'btn-primary' : 'btn-secondary'}`}
+                          style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
+                          onClick={() => setLedgerViewTab('statement')}>
+                          <BookOpen size={14} /> Ledger Statement (Dr/Cr)
+                        </button>
+                        <button type="button" className={`btn ${ledgerViewTab === 'invoices' ? 'btn-primary' : 'btn-secondary'}`}
+                          style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
+                          onClick={() => setLedgerViewTab('invoices')}>
+                          <FileText size={14} /> Invoices &amp; Actions ({clientBills.length})
+                        </button>
+                      </div>
                       <button className="btn btn-primary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
                         onClick={() => (onNewFor ? onNewFor(savedClient || { name: clientName }) : onNew())}
-                        title="New invoice for this client, with their details filled in">
-                        <Plus size={14} /> New invoice
+                        title="Create sales invoice stored in this ledger">
+                        <Plus size={14} /> New Invoice
                       </button>
                       {onRecordPayment && (
                         <button className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
                           onClick={() => onRecordPayment(clientName)}
-                          title="Record a payment from this client: a payment receipt, against one of their invoices or as an advance">
-                          <IndianRupee size={14} /> Record payment
+                          title="Record a payment receipt for this ledger">
+                          <IndianRupee size={14} /> Record Payment
                         </button>
                       )}
                       {stats.unpaid > 0.005 && (
                         <button className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
                           onClick={() => sendClientReminder(clientName, savedClient)}
-                          title="WhatsApp them a reminder of the balance and the unpaid invoices">
-                          <Send size={14} /> Send reminder
+                          title="WhatsApp payment reminder">
+                          <Send size={14} /> Send Reminder
                         </button>
                       )}
-                      <HelpButton title="Quick actions for a client" doc="clients#quick-actions" size={16} style={{ alignSelf: 'center' }} />
                       <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                        {/* v1.10.85 (#148 item 6) - items under each invoice, here and in the Statement PDF. */}
-                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', cursor: 'pointer' }}
-                          title="List each invoice's items (name x quantity, amount) under it, on screen and in the Statement PDF">
-                          <input type="checkbox" checked={showItems} onChange={(e) => setShowItems(e.target.checked)} />
-                          Show items
-                        </label>
+                        {ledgerViewTab === 'invoices' && (
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', cursor: 'pointer' }}
+                            title="List each invoice's items under it, on screen and in the Statement PDF">
+                            <input type="checkbox" checked={showItems} onChange={(e) => setShowItems(e.target.checked)} />
+                            Show items
+                          </label>
+                        )}
                         <button className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
                           onClick={() => generateClientStatement(clientName, { showItems })}
-                          title="Account statement: every invoice, credit note, payment, and running balance in one PDF">
+                          title="Account statement PDF">
                           <Download size={14} /> Statement PDF
                         </button>
-                        {/* v1.10.22 — Aging breakdown (0-30 / 31-60 / 61-90 / 90+). */}
                         <button className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
                           onClick={() => generateAgingReport(clientName)}
-                          title="Aging report: outstanding invoices bucketed by how overdue they are">
+                          title="Aging report PDF">
                           <Download size={14} /> Aging PDF
                         </button>
-                        <HelpButton title="Statement and Aging PDFs" doc="clients#statement" size={16} style={{ alignSelf: 'center' }} />
                       </span>
                     </div>
 
@@ -1070,10 +1111,76 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
                         {savedClient.phone && <span>{savedClient.phone}</span>}
                       </div>
                     )}
-                    {clientBills.length === 0 ? (
+                    {ledgerViewTab === 'statement' ? (
+                      tallyStmt.rows.length === 0 ? (
+                        <div style={{ padding: '1.5rem', textAlign: 'center' }}>
+                          <p className="text-muted" style={{ fontSize: '0.85rem', marginBottom: '0.75rem' }}>
+                            No vouchers recorded in <strong>{clientName}</strong> ({accountType}) yet.
+                          </p>
+                          <button title="Create a sales invoice in this ledger" className="btn btn-primary" style={{ fontSize: '0.8rem', padding: '0.4rem 1rem' }} onClick={() => (onNewFor ? onNewFor(savedClient || { name: clientName }) : onNew())}>
+                            <Plus size={15} /> Create Invoice in Ledger
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="table-scroll">
+                          <table className="data-table" style={{ marginBottom: 0, minWidth: '760px' }}>
+                            <thead>
+                              <tr>
+                                <th>Date</th>
+                                <th>Particulars</th>
+                                <th>Voucher Type</th>
+                                <th>Vch No.</th>
+                                <th style={{ textAlign: 'right' }}>Debit (Dr)</th>
+                                <th style={{ textAlign: 'right' }}>Credit (Cr)</th>
+                                <th style={{ textAlign: 'right' }}>Balance</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {tallyStmt.rows.map((row) => (
+                                <tr key={row.id}>
+                                  <td className="text-muted">{tallyStmt.formatDate(row.date)}</td>
+                                  <td className="font-medium">
+                                    {row.particulars}
+                                    {row.bill && (
+                                      <>
+                                        <button type="button" className="icon-btn icon-btn-blue" style={{ marginLeft: 6, width: 22, height: 22 }}
+                                          onClick={() => setViewBill(row.bill)} title={`Preview ${row.voucherNo}`}>
+                                          <Eye size={12} />
+                                        </button>
+                                        <button type="button" className="icon-btn icon-btn-red" style={{ marginLeft: 4, width: 22, height: 22 }}
+                                          onClick={() => handleDeleteBill(row.bill.id)} title={`Delete ${row.voucherNo}`}>
+                                          <Trash2 size={12} />
+                                        </button>
+                                      </>
+                                    )}
+                                  </td>
+                                  <td><span className="type-badge">{row.voucherType}</span></td>
+                                  <td><span className="invoice-badge">{row.voucherNo}</span></td>
+                                  <td style={{ textAlign: 'right', fontWeight: row.debit ? 600 : 400 }}>{row.debit > 0 ? formatCurrency(row.debit) : '—'}</td>
+                                  <td style={{ textAlign: 'right', fontWeight: row.credit ? 600 : 400, color: row.credit > 0 ? '#059669' : undefined }}>{row.credit > 0 ? formatCurrency(row.credit) : '—'}</td>
+                                  <td className="font-bold" style={{ textAlign: 'right', color: row.balance > 0.005 ? '#dc2626' : (row.balance < -0.005 ? '#0369a1' : '#059669') }}>
+                                    {formatCurrency(Math.abs(row.balance))}{Math.abs(row.balance) > 0.005 ? (row.balance > 0 ? ' Dr' : ' Cr') : ''}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                            <tfoot>
+                              <tr style={{ fontWeight: 700, background: 'var(--bg-secondary)' }}>
+                                <td colSpan={4} style={{ textAlign: 'right' }}>Ledger Totals / Closing Balance:</td>
+                                <td style={{ textAlign: 'right' }}>{formatCurrency(tallyStmt.totalDebit)}</td>
+                                <td style={{ textAlign: 'right', color: '#059669' }}>{formatCurrency(tallyStmt.totalCredit)}</td>
+                                <td style={{ textAlign: 'right', color: closing > 0.005 ? '#dc2626' : (closing < -0.005 ? '#0369a1' : '#059669') }}>
+                                  {formatCurrency(Math.abs(closing))}{Math.abs(closing) > 0.005 ? (closing > 0 ? ' Dr' : ' Cr') : ''}
+                                </td>
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      )
+                    ) : clientBills.length === 0 ? (
                       <div style={{ padding: '1.5rem', textAlign: 'center' }}>
-                        <p className="text-muted" style={{ fontSize: '0.85rem', marginBottom: '0.75rem' }}>No invoices for this client yet.</p>
-                        <button title="Start a new invoice for this client" className="btn btn-primary" style={{ fontSize: '0.8rem', padding: '0.4rem 1rem' }} onClick={() => (onNewFor ? onNewFor(savedClient || { name: clientName }) : onNew())}>
+                        <p className="text-muted" style={{ fontSize: '0.85rem', marginBottom: '0.75rem' }}>No invoices for this ledger yet.</p>
+                        <button title="Start a new invoice for this ledger" className="btn btn-primary" style={{ fontSize: '0.8rem', padding: '0.4rem 1rem' }} onClick={() => (onNewFor ? onNewFor(savedClient || { name: clientName }) : onNew())}>
                           <Plus size={15} /> Create Invoice
                         </button>
                       </div>
@@ -1115,13 +1222,11 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
                                       onClick={e => e.stopPropagation()}
                                       onChange={e => changeStatus(bill, e.target.value)}
                                       disabled={cancelled}
-                                      title={cancelled ? 'Undo the cancel from the Dashboard' : undefined}>
-                                      {/* v1.10.74 - Cancelled is shown, never picked here (no stock restore in this screen). */}
+                                      title={cancelled ? 'Undo the cancel from the Gateway' : undefined}>
                                       {Object.entries(STATUS_COLORS).filter(([key]) => cancelled || key !== 'cancelled').map(([key, val]) => (
                                         <option key={key} value={key}>{val.label}</option>
                                       ))}
                                     </select>
-                                    {/* v1.10.85 (#157) - when the last payment came in. */}
                                     {latestPaymentDate(bill) && (
                                       <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: 2 }}>
                                         Last paid {parseLocalDate(latestPaymentDate(bill)).toLocaleDateString('en-IN')}
@@ -1129,8 +1234,6 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
                                     )}
                                   </td>
                                   <td>
-                                    {/* v1.10.86 - the same row buttons as the Dashboard: View · Edit · More
-                                        (payments: the Status drop-down in the row). */}
                                     <div className="table-actions">
                                       {bill.data && (
                                         <button className="icon-btn icon-btn-blue" onClick={() => setViewBill(bill)} title="View" aria-label={`View ${bill.invoiceNumber}`}>
@@ -1161,19 +1264,19 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
                     <div className="client-actions-bar" style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', padding: '0.75rem 1.5rem', borderTop: '1px solid var(--border)' }}>
                       {savedClient ? (
                         <>
-                          <button title="Change this client's details" className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }} onClick={() => openEditClient(savedClient)}>
-                            <Edit3 size={13} /> Edit Client
+                          <button title="Alter this ledger's details and account type" className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }} onClick={() => openEditClient(savedClient)}>
+                            <Edit3 size={13} /> Alter Ledger
                           </button>
-                          <button title="Delete this client from your saved clients" className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem', color: '#dc2626', borderColor: '#fecaca' }} onClick={() => handleDeleteClient(savedClient.id)}>
-                            <Trash2 size={13} /> Delete Client
+                          <button title="Delete this ledger master" className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem', color: '#dc2626', borderColor: '#fecaca' }} onClick={() => handleDeleteClient(savedClient.id)}>
+                            <Trash2 size={13} /> Delete Ledger
                           </button>
                         </>
                       ) : (
-                        <button title="Save this name as a client so you can reuse it" className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }} onClick={() => openAddClient({ name: clientName })}>
-                          <Plus size={13} /> Save as Client
+                        <button title="Save this name as a permanent ledger and choose its account type" className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.35rem 0.75rem' }} onClick={() => openAddClient({ name: clientName })}>
+                          <Plus size={13} /> Save as Ledger
                         </button>
                       )}
-                      <HelpButton title="A client's account" doc="clients#ledger" size={16} style={{ alignSelf: 'center' }} />
+                      <HelpButton title="A ledger account" doc="clients#ledger" size={16} style={{ alignSelf: 'center' }} />
                     </div>
                   </div>
                 )}

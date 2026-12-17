@@ -1,5 +1,6 @@
 import express from 'express';
 import { installPriceUpdates } from './src/utils/productUpdates.js';
+import { getInventoryStatus, getExternalCatalog, syncPurchaseToInventory, syncSaleToInventory, ensureInventoryServices, syncAllErpOrdersToInventory, getExternalRentals, syncRentalPaymentsToReceipts, syncErpRentalToInventory, adjustRentalAllocationDelta, recordExternalRentalPayment } from './src/utils/inventoryBridge.js';
 // v1.10.0 — `cors` package no longer imported. The CORS-lockdown
 // middleware below is intentionally custom + strict (localhost only)
 // where `cors()` echoed `*` for every origin.
@@ -82,11 +83,11 @@ try { makeDir(DATA_DIR); } catch { /* reported below */ }
   const lock = await acquireLock(LOCK_FILE, { pid: process.pid, host: LOCK_HOST, id: LOCK_ID, identify: portIdentity });
   if (!lock.ok) {
     if (lock.reason === 'other-host') {
-      console.log(`\n  These books are open in Free GST Billing on another computer (${lock.held.host}).`);
+      console.log(`\n  These books are open in Lalani ERP on another computer (${lock.held.host}).`);
       console.log(`  Close the app there first. If it is not running there, delete ${LOCK_FILE} and open the app again.\n`);
       process.exit(1);
     }
-    console.log(`\n  Free GST Billing is already running for these books${lock.held?.port ? ` at http://localhost:${lock.held.port}` : ''} (process ${lock.held?.pid}).`);
+    console.log(`\n  Lalani ERP is already running for these books${lock.held?.port ? ` at http://localhost:${lock.held.port}` : ''} (process ${lock.held?.pid}).`);
     console.log('  Not starting a second copy: two copies would overwrite each other\'s changes.\n');
     process.exit(0);
   }
@@ -192,7 +193,7 @@ app.use((req, res, next) => {
 });
 
 // Ensure data directory and sub-directories exist
-const DIRS = ['bills', 'clients', 'templates', 'products', 'expenses', 'recurring', 'receipts', 'profiles', 'purchases', 'productions', 'purchase-orders', 'cash-book', 'debit-notes', 'bank-statements', 'stock-adjustments', 'suppliers', 'transfers'];
+const DIRS = ['bills', 'clients', 'templates', 'products', 'expenses', 'recurring', 'receipts', 'profiles', 'purchases', 'productions', 'purchase-orders', 'cash-book', 'debit-notes', 'bank-statements', 'stock-adjustments', 'suppliers', 'transfers', 'rentals', 'rental-transfers'];
 // v1.10.83 - a data folder the app may not write to (inside Program Files, a
 // read-only drive, antivirus "controlled folder access") or a full disk used
 // to crash here with a raw stack trace the launcher never showed. Say it in
@@ -553,7 +554,7 @@ app.get('/api/pictures/:name', (req, res) => {
   } }, (err) => { if (err && !res.headersSent) res.status(404).set('Cache-Control', 'no-store').end(); });
 });
 
-app.post('/api/bills', (req, res) => {
+app.post('/api/bills', async (req, res) => {
   const bill = req.body;
   if (!bill || !bill.id) return res.status(400).json({ error: 'Bill must have an id' });
   const filePath = path.join(DATA_DIR, 'bills', safeFileName(bill.id) + '.json');
@@ -578,8 +579,10 @@ app.post('/api/bills', (req, res) => {
   const before = existed ? readJSON(filePath, null) : null;
   const sent = typeof bill.createdAt === 'string' && !isNaN(Date.parse(bill.createdAt)) ? bill.createdAt : undefined;
   const createdAt = before?.createdAt || (existed ? sent : sent || new Date().toISOString());
-  writeJSON(filePath, { ...bill, createdAt });
-  res.json({ success: true });
+  const savedBill = { ...bill, createdAt };
+  writeJSON(filePath, savedBill);
+  const inventorySync = await syncSaleToInventory(before, savedBill, readAllFromDir('products'));
+  res.json({ success: true, inventorySync });
 });
 
 // v1.10.31 — Data-F9.1: block deletion of a bill that's a client-credit
@@ -611,7 +614,7 @@ function findCreditDependents(billId) {
   }
 }
 
-app.delete('/api/bills/:id', (req, res) => {
+app.delete('/api/bills/:id', async (req, res) => {
   // v1.9.5 — soft delete: move to data/trash/ instead of unlinking so
   // users can restore within 30 days. Query ?permanent=1 skips trash and
   // deletes forever (used by the Trash bin UI's "Delete forever" action).
@@ -633,10 +636,12 @@ app.delete('/api/bills/:id', (req, res) => {
       });
     }
   }
+  const before = readJSON(filePath, null);
   if (req.query.permanent === '1') {
     try { fs.unlinkSync(filePath); } catch { /* ignore */ }
     invalidateCache('bills');
-    return res.json({ success: true, permanent: true });
+    const inventorySync = await syncSaleToInventory(before, null, readAllFromDir('products'));
+    return res.json({ success: true, permanent: true, inventorySync });
   }
   try {
     const trashDir = path.join(DATA_DIR, 'trash');
@@ -648,7 +653,8 @@ app.delete('/api/bills/:id', (req, res) => {
     try { const now = new Date(); fs.utimesSync(path.join(trashDir, fname), now, now); } catch { /* the date only */ }
     // The list must not serve the moved bill from cache for 5 more seconds.
     invalidateCache('bills');
-    res.json({ success: true, trashed: true });
+    const inventorySync = await syncSaleToInventory(before, null, readAllFromDir('products'));
+    res.json({ success: true, trashed: true, inventorySync });
   } catch (err) {
     errRes(res, 500, 'server-error', err);
   }
@@ -659,9 +665,10 @@ app.delete('/api/bills/:id', (req, res) => {
 // ========================
 const PROFILE_PATH = path.join(DATA_DIR, 'profile.json');
 const DEFAULT_PROFILE = {
-  businessName: '', address: '', state: '', gstin: '', pan: '',
+  businessName: 'Lalani Computers', address: '', state: '', country: 'India', gstin: '', pan: '',
   email: '', phone: '', bankName: '', accountNumber: '', ifsc: '',
-  logo: '', signature: '', upiId: '', googleClientId: '', googleDriveFolder: 'GST Billing Invoices',
+  logo: '', signature: '', upiId: '', googleClientId: '', googleDriveFolder: 'Lalani ERP Backups',
+  showInMenu: true,
 };
 
 app.get('/api/profile', (req, res) => {
@@ -684,7 +691,29 @@ app.post('/api/profile', (req, res) => {
 // ========================
 // CLIENTS
 // ========================
+function ensureRentalLedger() {
+  const dir = path.join(DATA_DIR, 'clients');
+  makeDir(dir);
+  const existing = readAllFromDir('clients');
+  const norm = (v) => String(v || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const hit = existing.find((c) => c.isSystemRental || norm(c.name) === 'rental account' || norm(c.name) === 'rental a/c' || norm(c.name) === 'rental');
+  if (hit) return hit;
+  const rentalLedger = {
+    id: 'cli_rental_account',
+    name: 'Rental Account',
+    accountType: 'Direct Incomes',
+    alias: 'Rental A/c',
+    notes: 'Shared Rental Account ledger: debited when purchased stock is transferred for rental (Rental Dr to Purchase) and credited when rent money is received (Cash & Bank Dr to Rental).',
+    isSystemRental: true,
+    createdAt: new Date().toISOString(),
+  };
+  writeJSON(path.join(dir, 'cli_rental_account.json'), rentalLedger);
+  invalidateCache('clients');
+  return rentalLedger;
+}
+
 app.get('/api/clients', (req, res) => {
+  ensureRentalLedger();
   const clients = readAllFromDir('clients');
   clients.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   res.json(clients);
@@ -787,6 +816,23 @@ app.delete('/api/products/:id', (req, res) => {
 });
 
 // ========================
+// EXTERNAL INVENTORY BRIDGE (Lalani Inventory System :5001 / :5175)
+// ========================
+app.get('/api/ext-inventory/status', async (req, res) => {
+  const status = await getInventoryStatus();
+  res.json(status);
+});
+
+app.get('/api/ext-inventory/products', async (req, res) => {
+  try {
+    const catalog = await getExternalCatalog();
+    res.json({ online: true, products: catalog });
+  } catch (err) {
+    res.json({ online: false, products: [], error: err?.message || 'Inventory service unreachable' });
+  }
+});
+
+// ========================
 // PRODUCTION (manufacturing, v1.10.83 #115)
 // ========================
 // A production entry and the stock it moves are saved by ONE request: the
@@ -883,6 +929,7 @@ app.get('/api/expenses', (req, res) => {
 app.post('/api/expenses', (req, res) => {
   const expense = req.body;
   if (!expense.id) expense.id = 'exp_' + Date.now() + crypto.randomBytes(3).toString('hex');
+  if (!expense.createdAt) expense.createdAt = new Date().toISOString();
   const filePath = path.join(DATA_DIR, 'expenses', safeFileName(expense.id) + '.json');
   writeJSON(filePath, expense);
   res.json({ success: true, id: expense.id });
@@ -920,7 +967,9 @@ app.delete('/api/recurring/:id', (req, res) => {
 // ========================
 // RECEIPTS / PAYMENT VOUCHERS
 // ========================
-app.get('/api/receipts', (req, res) => {
+app.get('/api/receipts', async (req, res) => {
+  await syncRentalPaymentsToReceipts({ dataDir: DATA_DIR, readJSON, writeJSON, deleteFile }).catch(() => {});
+  invalidateCache('receipts');
   const receipts = readAllFromDir('receipts');
   receipts.sort((a, b) => new Date(b.date) - new Date(a.date));
   res.json(receipts);
@@ -929,6 +978,7 @@ app.get('/api/receipts', (req, res) => {
 app.post('/api/receipts', (req, res) => {
   const receipt = req.body;
   if (!receipt.id) receipt.id = 'rcp_' + Date.now() + crypto.randomBytes(3).toString('hex');
+  if (!receipt.recordedAt && !receipt.createdAt) receipt.createdAt = new Date().toISOString();
   const filePath = path.join(DATA_DIR, 'receipts', safeFileName(receipt.id) + '.json');
   writeJSON(filePath, receipt);
   res.json({ success: true, id: receipt.id });
@@ -941,6 +991,429 @@ app.delete('/api/receipts/:id', (req, res) => {
 });
 
 // ========================
+// RENTALS (Laptop & IT Peripherals)
+// ========================
+function addMonthsIso(iso, offset) {
+  const [y, m, d] = String(iso || '').split('-').map(Number);
+  if (!y || !m || !d) return new Date().toISOString().slice(0, 10);
+  const t = new Date(y, m - 1 + offset, 1);
+  const last = new Date(t.getFullYear(), t.getMonth() + 1, 0).getDate();
+  const dt = new Date(t.getFullYear(), t.getMonth(), Math.min(d, last));
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+function buildRentalSchedule({ contractNo, startDate, months, monthlyTotal, initialPaid = 0, paidDate = '' }) {
+  const n = Math.max(1, Number(months) || 1);
+  let remainingPaid = Math.max(0, Number(initialPaid) || 0);
+  const schedule = [];
+  for (let i = 0; i < n; i += 1) {
+    const dueDate = addMonthsIso(startDate, i);
+    const dt = new Date(dueDate + 'T00:00:00');
+    const monthLabel = isNaN(dt.getTime())
+      ? `Month ${i + 1}`
+      : dt.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+    const invAmt = Math.round(Number(monthlyTotal) * 100) / 100;
+    const paidHere = Math.min(invAmt, Math.round(remainingPaid * 100) / 100);
+    remainingPaid = Math.max(0, Math.round((remainingPaid - paidHere) * 100) / 100);
+    schedule.push({
+      monthIndex: i + 1,
+      monthLabel,
+      dueDate,
+      invoiceRef: `${contractNo}-M${String(i + 1).padStart(2, '0')}`,
+      invoiceAmount: invAmt,
+      paidAmount: paidHere,
+      paidDate: paidHere > 0 ? (paidDate || startDate) : '',
+      status: paidHere >= invAmt - 0.005 ? 'Paid' : (paidHere > 0.005 ? 'Partial' : 'Pending'),
+    });
+  }
+  return schedule;
+}
+
+function createRentalReceipt({ id: givenId, receiptNo: givenNo, extOrderNumber = '', customerName, customerPhone, customerAddress, customerGstin, rentalItems, ref, amount, date, paymentMode, note, ownerGstin, ownerName }) {
+  ensureRentalLedger();
+  const rcpDir = path.join(DATA_DIR, 'receipts');
+  makeDir(rcpDir);
+  const id = givenId || ('rcp_' + Date.now() + crypto.randomBytes(3).toString('hex'));
+  const receiptNo = givenNo || `RNT-RCP-${String(Date.now()).slice(-6)}`;
+  const nowIso = new Date().toISOString();
+  const itemsLabel = Array.isArray(rentalItems)
+    ? rentalItems.map((i) => (typeof i === 'string' ? i : `${i.name}${i.quantity ? ` ×${i.quantity}` : ''}`)).filter(Boolean).join(', ')
+    : String(rentalItems || '').trim();
+  const rec = {
+    id,
+    receiptNo,
+    date: date || nowIso.slice(0, 10),
+    recordedAt: nowIso,
+    createdAt: nowIso,
+    clientName: customerName || 'Rental Customer',
+    clientPhone: customerPhone || '',
+    clientAddress: customerAddress || '',
+    clientGstin: customerGstin || '',
+    rentalItems: itemsLabel,
+    ledgerName: 'Rental Account',
+    ...(extOrderNumber ? { extOrderNumber: String(extOrderNumber).toUpperCase() } : {}),
+    againstInvoice: ref || 'Rental',
+    amount: Math.round(Number(amount) * 100) / 100,
+    paymentMode: paymentMode || 'Cash & Bank',
+    note: note || `Rental payment received${itemsLabel ? ` (${itemsLabel})` : ''}`,
+    isRentalReceipt: true,
+    ownerGstin: ownerGstin || '',
+    ownerName: ownerName || '',
+  };
+  writeJSON(path.join(rcpDir, safeFileName(id) + '.json'), rec);
+  invalidateCache('receipts');
+  return rec;
+}
+
+function defaultPurchaseLedger() {
+  const clients = readAllFromDir('clients');
+  const pur = clients.find((c) => c.accountType === 'Purchase Accounts')
+    || clients.find((c) => /purchase/i.test(c.name || ''));
+  return pur ? { id: pur.id, name: pur.name } : { id: '', name: 'Purchase Account' };
+}
+
+function saveRentalTransferRecord(entry) {
+  ensureRentalLedger();
+  const dir = path.join(DATA_DIR, 'rental-transfers');
+  makeDir(dir);
+  const id = entry.id || (`rtr_${Date.now()}${crypto.randomBytes(3).toString('hex')}`);
+  const transferNo = entry.transferNo || `RNT-TR-${String(Date.now()).slice(-6)}`;
+  const purLedger = entry.purchaseLedgerId || entry.purchaseLedgerName
+    ? { id: entry.purchaseLedgerId || '', name: entry.purchaseLedgerName || 'Purchase Account' }
+    : defaultPurchaseLedger();
+  const qty = Math.max(1, Math.round(Number(entry.quantity) || 1));
+  const unitCost = Math.max(0, Math.round((Number(entry.unitCost) || 0) * 100) / 100);
+  const amount = entry.amount !== undefined && entry.amount !== ''
+    ? Math.max(0, Math.round(Number(entry.amount) * 100) / 100)
+    : Math.round(qty * unitCost * 100) / 100;
+  const nowIso = new Date().toISOString();
+  const rec = {
+    id,
+    transferNo,
+    date: entry.date || nowIso.slice(0, 10),
+    createdAt: entry.createdAt || nowIso,
+    productName: String(entry.productName || '').trim(),
+    productId: entry.productId || '',
+    extProductId: entry.extProductId || '',
+    quantity: qty,
+    unitCost,
+    amount,
+    entryType: 'Rental Dr to Purchase Cr',
+    debitLedger: 'Rental Account',
+    creditLedger: purLedger.name,
+    purchaseLedgerId: purLedger.id,
+    purchaseLedgerName: purLedger.name,
+    purchaseId: entry.purchaseId || '',
+    purchaseRef: entry.purchaseRef || '',
+    source: entry.source || 'erp',
+    note: entry.note || '',
+  };
+  writeJSON(path.join(dir, `${safeFileName(id)}.json`), rec);
+  invalidateCache('rental-transfers');
+  return rec;
+}
+
+app.get('/api/rental-transfers', (req, res) => {
+  ensureRentalLedger();
+  const list = readAllFromDir('rental-transfers');
+  list.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  res.json(list);
+});
+
+app.post('/api/rental-transfers', async (req, res) => {
+  const body = req.body || {};
+  const qty = Math.round(Number(body.quantity) || 0);
+  if (!(qty > 0) || !String(body.productName || '').trim()) {
+    return res.status(400).json({ error: 'Product name and quantity (> 0) are required' });
+  }
+  let unitCost = Number(body.unitCost) || 0;
+  if (!(unitCost > 0)) {
+    const ext = await getExternalCatalog().catch(() => []);
+    const hit = ext.find((p) => (body.extProductId && String(p.extProductId) === String(body.extProductId))
+      || String(p.name || '').trim().toLowerCase() === String(body.productName || '').trim().toLowerCase());
+    if (hit) unitCost = Number(hit.purchasePrice) || Number(hit.rate) || 0;
+  }
+  const transfer = saveRentalTransferRecord({ ...body, quantity: qty, unitCost, source: body.source || 'erp' });
+  const invSync = await adjustRentalAllocationDelta(
+    { extProductId: transfer.extProductId, productId: transfer.productId, productName: transfer.productName },
+    qty,
+  );
+  if (invSync?.extProductId && !transfer.extProductId) {
+    transfer.extProductId = invSync.extProductId;
+    writeJSON(path.join(DATA_DIR, 'rental-transfers', `${safeFileName(transfer.id)}.json`), transfer);
+  }
+  res.json({ success: true, transfer, inventorySync: invSync });
+});
+
+app.post('/api/rental-transfers/from-inventory', (req, res) => {
+  const body = req.body || {};
+  const delta = Math.round(Number(body.delta) || 0);
+  if (!delta) return res.json({ ok: true, skipped: true });
+  if (delta > 0) {
+    const transfer = saveRentalTransferRecord({
+      productName: body.productName || 'Inventory Hardware',
+      extProductId: body.extProductId || '',
+      quantity: delta,
+      unitCost: Number(body.unitCost) || 0,
+      purchaseRef: body.poNumber || '',
+      source: 'inventory-system',
+      note: body.reason || 'Allocated for Rental Basis in Inventory System',
+    });
+    return res.json({ success: true, transfer });
+  }
+  return res.json({ ok: true, decreasedBy: Math.abs(delta) });
+});
+
+app.delete('/api/rental-transfers/:id', async (req, res) => {
+  const filePath = path.join(DATA_DIR, 'rental-transfers', `${safeFileName(req.params.id)}.json`);
+  const before = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
+  deleteFile(filePath);
+  invalidateCache('rental-transfers');
+  if (before && before.quantity > 0) {
+    await adjustRentalAllocationDelta(
+      { extProductId: before.extProductId, productId: before.productId, productName: before.productName },
+      -Math.abs(before.quantity),
+    ).catch(() => {});
+  }
+  res.json({ success: true });
+});
+
+app.get('/api/rentals', async (req, res) => {
+  await syncRentalPaymentsToReceipts({ dataDir: DATA_DIR, readJSON, writeJSON, deleteFile }).catch(() => {});
+  invalidateCache('receipts');
+  const localReceipts = readAllFromDir('receipts');
+  const local = readAllFromDir('rentals');
+  const seenRefs = new Set(local.map((r) => `ERP-${String(r.contractNo || r.id).trim().toUpperCase()}`));
+  const ext = await getExternalRentals().catch(() => ({ sales: [], payments: [] }));
+
+  const extRentals = [];
+  for (const s of ext.sales || []) {
+    const ord = String(s.orderNumber || '').toUpperCase();
+    if (!ord || seenRefs.has(ord)) continue;
+    const months = Math.max(1, Number(s.rentalMonths) || 1);
+    const totalInv = Math.round((Number(s.totalAmount) || 0) * 100) / 100;
+    const monthlyTotal = Math.round((totalInv / months) * 100) / 100;
+    const matchedPays = (ext.payments || []).filter((p) => String(p.orderNumber || '').toUpperCase() === ord);
+    const mirroredIds = new Set(matchedPays.map((p) => `rcp_rent_${String(p._id)}`));
+    const paidSum = matchedPays.reduce((acc, p) => {
+      if (p.status === 'PAID') return acc + (Number(p.paidAmount) > 0 ? Number(p.paidAmount) : Number(p.amount) || 0);
+      if (p.status === 'PARTIAL') return acc + (Number(p.paidAmount) || 0);
+      return acc;
+    }, 0);
+    const extraLocalReceipts = localReceipts.filter((r) => {
+      if (mirroredIds.has(r.id)) return false;
+      const against = String(r.againstInvoice || '').trim().toUpperCase();
+      const extOrd = String(r.extOrderNumber || '').trim().toUpperCase();
+      return extOrd === ord || against === ord || against.startsWith(`${ord}-M`);
+    });
+    const extraLocalPaid = extraLocalReceipts.reduce((acc, r) => acc + (Number(r.amount) || 0), 0);
+    const combinedPaid = Math.round((paidSum + extraLocalPaid) * 100) / 100;
+    const paidAmount = combinedPaid > 0 ? combinedPaid : (s.paymentStatus === 'PAID' ? totalInv : 0);
+    const startDate = String(s.createdAt || new Date().toISOString()).slice(0, 10);
+    const extCust = s.customerId && typeof s.customerId === 'object' ? s.customerId : null;
+    extRentals.push({
+      id: `ext_rnt_${s._id}`,
+      extSaleId: String(s._id),
+      extCustomerId: extCust?._id ? String(extCust._id) : '',
+      contractNo: ord,
+      customerName: extCust?.name || 'Rental Customer',
+      customerPhone: extCust?.phone || '',
+      customerAddress: extCust?.address || '',
+      customerGstin: extCust?.gstin || '',
+      startDate,
+      months,
+      monthlyTotal,
+      totalInvoiceAmount: totalInv,
+      paidAmount,
+      items: (s.items || []).map((i) => ({ name: i.name, quantity: i.quantity, monthlyRate: i.unitPrice })),
+      schedule: buildRentalSchedule({ contractNo: ord, startDate, months, monthlyTotal, initialPaid: paidAmount, paidDate: startDate }),
+      fromInventorySystem: true,
+      createdAt: s.createdAt,
+    });
+  }
+
+  const all = [...local, ...extRentals].sort((a, b) => String(b.createdAt || b.startDate || '').localeCompare(String(a.createdAt || a.startDate || '')));
+  res.json({ rentals: all });
+});
+
+app.post('/api/rentals/quick-receipt', (req, res) => {
+  const body = req.body || {};
+  const amount = Math.round((Number(body.amount) || 0) * 100) / 100;
+  if (!(amount > 0)) return res.status(400).json({ error: 'Amount must be greater than 0' });
+  if (!String(body.customerName || '').trim()) return res.status(400).json({ error: 'Customer name is required' });
+  const receipt = createRentalReceipt({
+    customerName: String(body.customerName || '').trim(),
+    customerPhone: String(body.customerPhone || '').trim(),
+    customerAddress: String(body.customerAddress || '').trim(),
+    customerGstin: String(body.customerGstin || '').trim(),
+    rentalItems: body.rentalItems || body.items || '',
+    ref: body.ref || body.againstInvoice || 'Direct Rental',
+    amount,
+    date: body.date || new Date().toISOString().slice(0, 10),
+    paymentMode: body.paymentMode || 'Cash & Bank',
+    note: body.note || '',
+    ownerGstin: body.ownerGstin || '',
+    ownerName: body.ownerName || '',
+  });
+  res.json({ success: true, receipt });
+});
+
+app.post('/api/rentals', async (req, res) => {
+  ensureRentalLedger();
+  const body = req.body;
+  if (!body || typeof body !== 'object') return errRes(res, 400, 'bad-request');
+  const dir = path.join(DATA_DIR, 'rentals');
+  makeDir(dir);
+  const id = body.id || ('rnt_' + Date.now() + crypto.randomBytes(3).toString('hex'));
+  const contractNo = body.contractNo || `RNT-${String(Date.now()).slice(-6)}`;
+  const months = Math.max(1, Number(body.months) || 1);
+  const monthlyTotal = Math.round((Number(body.monthlyTotal) || 0) * 100) / 100;
+  const totalInvoiceAmount = Math.round(monthlyTotal * months * 100) / 100;
+  const initialPaid = Math.max(0, Math.round((Number(body.initialPaidAmount) || 0) * 100) / 100);
+  const startDate = body.startDate || new Date().toISOString().slice(0, 10);
+
+  const schedule = Array.isArray(body.schedule) && body.schedule.length
+    ? body.schedule
+    : buildRentalSchedule({ contractNo, startDate, months, monthlyTotal, initialPaid, paidDate: startDate });
+
+  const rental = {
+    id,
+    contractNo,
+    customerName: body.customerName || 'Rental Customer',
+    customerPhone: body.customerPhone || '',
+    customerGstin: body.customerGstin || '',
+    customerAddress: body.customerAddress || '',
+    startDate,
+    months,
+    monthlyTotal,
+    totalInvoiceAmount,
+    paidAmount: initialPaid,
+    items: Array.isArray(body.items) ? body.items : [],
+    schedule,
+    notes: body.notes || '',
+    ownerGstin: body.ownerGstin || '',
+    ownerName: body.ownerName || '',
+    createdAt: body.createdAt || new Date().toISOString(),
+  };
+  writeJSON(path.join(dir, safeFileName(id) + '.json'), rental);
+  invalidateCache('rentals');
+
+  if (initialPaid > 0.005) {
+    createRentalReceipt({
+      customerName: rental.customerName,
+      customerPhone: rental.customerPhone,
+      customerAddress: rental.customerAddress,
+      customerGstin: rental.customerGstin,
+      rentalItems: rental.items,
+      ref: contractNo,
+      amount: initialPaid,
+      date: startDate,
+      paymentMode: 'Cash & Bank',
+      note: 'Initial rental amount received',
+      ownerGstin: rental.ownerGstin,
+      ownerName: rental.ownerName,
+    });
+  }
+  await syncErpRentalToInventory(rental, readAllFromDir('products'), false).catch(() => {});
+  res.json({ success: true, id, rental });
+});
+
+app.post('/api/rentals/:id/payment', async (req, res) => {
+  const amount = Math.round((Number(req.body?.amount) || 0) * 100) / 100;
+  if (!(amount > 0)) return res.status(400).json({ error: 'Amount must be greater than 0' });
+  const date = req.body?.date || new Date().toISOString().slice(0, 10);
+  const monthIndex = req.body?.monthIndex ? Number(req.body.monthIndex) : null;
+
+  // Support recording payments on Inventory System rental contracts directly from ERP
+  if (String(req.params.id || '').startsWith('ext_rnt_')) {
+    const ext = await getExternalRentals().catch(() => ({ sales: [] }));
+    const saleId = String(req.params.id).slice(8);
+    const sale = (ext.sales || []).find((s) => String(s._id) === saleId);
+    if (!sale) return res.status(404).json({ error: 'Rental order not found' });
+    const extCust = sale.customerId && typeof sale.customerId === 'object' ? sale.customerId : null;
+    const targetRef = monthIndex ? `${sale.orderNumber}-M${String(monthIndex).padStart(2, '0')}` : sale.orderNumber;
+    const invPay = await recordExternalRentalPayment({
+      customerId: extCust?._id || sale.customerId || '',
+      orderNumber: sale.orderNumber,
+      amount,
+      dueDate: date,
+      paymentMode: req.body?.paymentMode || 'Cash & Bank',
+      note: req.body?.note || `Rental received (${targetRef})`,
+    });
+    const receipt = createRentalReceipt({
+      ...(invPay?._id ? { id: `rcp_rent_${String(invPay._id)}`, receiptNo: invPay.invoiceNumber } : {}),
+      extOrderNumber: sale.orderNumber,
+      customerName: extCust?.name || 'Rental Customer',
+      customerPhone: extCust?.phone || '',
+      customerAddress: extCust?.address || '',
+      customerGstin: extCust?.gstin || '',
+      rentalItems: sale.items || [],
+      ref: targetRef,
+      amount,
+      date,
+      paymentMode: req.body?.paymentMode || 'Cash & Bank',
+      note: req.body?.note || `Rental received (${targetRef})`,
+    });
+    return res.json({ success: true, receipt });
+  }
+
+  const filePath = path.join(DATA_DIR, 'rentals', safeFileName(req.params.id) + '.json');
+  const rental = readJSON(filePath, null);
+  if (!rental) return res.status(404).json({ error: 'Rental contract not found' });
+
+  let rem = amount;
+  const schedule = (rental.schedule || []).map((m) => ({ ...m }));
+  const targetRow = monthIndex ? schedule.find((m) => m.monthIndex === monthIndex) : null;
+  const targetRef = targetRow?.invoiceRef || rental.contractNo;
+
+  const applyToRow = (row) => {
+    if (rem <= 0) return;
+    const due = Math.max(0, Math.round(((Number(row.invoiceAmount) || 0) - (Number(row.paidAmount) || 0)) * 100) / 100);
+    if (due <= 0) return;
+    const take = Math.min(due, rem);
+    row.paidAmount = Math.round(((Number(row.paidAmount) || 0) + take) * 100) / 100;
+    row.paidDate = date;
+    row.status = row.paidAmount >= (Number(row.invoiceAmount) || 0) - 0.005 ? 'Paid' : 'Partial';
+    rem = Math.round((rem - take) * 100) / 100;
+  };
+
+  if (targetRow) applyToRow(targetRow);
+  for (const row of schedule) applyToRow(row);
+
+  rental.schedule = schedule;
+  rental.paidAmount = Math.round(((Number(rental.paidAmount) || 0) + amount) * 100) / 100;
+  writeJSON(filePath, rental);
+  invalidateCache('rentals');
+
+  const receipt = createRentalReceipt({
+    customerName: rental.customerName,
+    customerPhone: rental.customerPhone,
+    customerAddress: rental.customerAddress,
+    customerGstin: rental.customerGstin,
+    rentalItems: rental.items,
+    ref: targetRef,
+    amount,
+    date,
+    paymentMode: req.body?.paymentMode || 'Cash & Bank',
+    note: req.body?.note || `Rental received${targetRow?.monthLabel ? ` (${targetRow.monthLabel})` : ''}`,
+    ownerGstin: rental.ownerGstin,
+    ownerName: rental.ownerName,
+  });
+
+  await syncErpRentalToInventory(rental, readAllFromDir('products'), false).catch(() => {});
+  res.json({ success: true, rental, receipt });
+});
+
+app.delete('/api/rentals/:id', async (req, res) => {
+  const filePath = path.join(DATA_DIR, 'rentals', safeFileName(req.params.id) + '.json');
+  const before = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
+  deleteFile(filePath);
+  invalidateCache('rentals');
+  if (before) await syncErpRentalToInventory(before, readAllFromDir('products'), true).catch(() => {});
+  res.json({ success: true });
+});
+
+// ========================
 // PURCHASES (Purchase Bills for ITC)
 // ========================
 app.get('/api/purchases', (req, res) => {
@@ -949,7 +1422,74 @@ app.get('/api/purchases', (req, res) => {
   res.json(purchases);
 });
 
-app.post('/api/purchases', (req, res) => {
+async function syncPurchaseRentalTransfers(beforePurchase, afterPurchase) {
+  try {
+    const dir = path.join(DATA_DIR, 'rental-transfers');
+    makeDir(dir);
+    const purId = afterPurchase?.id || beforePurchase?.id;
+    if (!purId) return;
+
+    const sumMap = (bill) => {
+      const m = new Map();
+      for (const it of bill?.items || []) {
+        const rq = Math.max(0, Math.round(Number(it?.rentalQty) || 0));
+        if (!(rq > 0)) continue;
+        const key = String(it?.name || it?.description || '').trim().toLowerCase();
+        if (!key) continue;
+        const prev = m.get(key) || { name: String(it.name || it.description).trim(), productId: it.productId || '', unitCost: Number(it.rate) || 0, rentalQty: 0 };
+        prev.rentalQty += rq;
+        if (Number(it.rate) > 0) prev.unitCost = Number(it.rate);
+        m.set(key, prev);
+      }
+      return m;
+    };
+
+    const beforeMap = sumMap(beforePurchase);
+    const afterMap = sumMap(afterPurchase);
+    const allKeys = new Set([...beforeMap.keys(), ...afterMap.keys()]);
+    for (const k of allKeys) {
+      const bQty = beforeMap.get(k)?.rentalQty || 0;
+      const aQty = afterMap.get(k)?.rentalQty || 0;
+      const delta = aQty - bQty;
+      const refItem = afterMap.get(k) || beforeMap.get(k);
+      if (delta !== 0 && refItem) {
+        await adjustRentalAllocationDelta({ productId: refItem.productId, productName: refItem.name }, delta);
+      }
+    }
+
+    // Remove old transfer entries tied to this purchase bill and write fresh ones for afterPurchase
+    for (const f of fs.readdirSync(dir)) {
+      if (f.startsWith(`rtr_pur_${safeFileName(purId)}_`) && f.endsWith('.json')) {
+        deleteFile(path.join(dir, f));
+      }
+    }
+    invalidateCache('rental-transfers');
+
+    if (afterPurchase) {
+      let idx = 0;
+      for (const item of afterMap.values()) {
+        idx += 1;
+        saveRentalTransferRecord({
+          id: `rtr_pur_${safeFileName(purId)}_${idx}`,
+          transferNo: `RNT-TR-${String(afterPurchase.invoiceNumber || afterPurchase.voucherNumber || purId).slice(-6)}-${idx}`,
+          date: afterPurchase.date || new Date().toISOString().slice(0, 10),
+          productName: item.name,
+          productId: item.productId,
+          quantity: item.rentalQty,
+          unitCost: item.unitCost,
+          purchaseId: purId,
+          purchaseRef: afterPurchase.invoiceNumber || afterPurchase.voucherNumber || '',
+          purchaseLedgerId: afterPurchase.purchaseLedgerId || '',
+          purchaseLedgerName: afterPurchase.purchaseLedgerName || '',
+          source: 'purchase-bill',
+          note: `Kept aside for rental from Purchase #${afterPurchase.invoiceNumber || purId} (${afterPurchase.supplierName || 'Supplier'})`,
+        });
+      }
+    }
+  } catch { /* non-fatal */ }
+}
+
+app.post('/api/purchases', async (req, res) => {
   const purchase = req.body;
   // v1.10.83 (#123) - payments to the supplier: each more than 0 with a date,
   // and together not more than the bill (less TDS) by more than a rupee.
@@ -958,14 +1498,23 @@ app.post('/api/purchases', (req, res) => {
   if (problem) return res.status(400).json({ error: problem, code: 'bad-request' });
   if (!purchase.id) purchase.id = 'pur_' + Date.now() + crypto.randomBytes(3).toString('hex');
   const filePath = path.join(DATA_DIR, 'purchases', safeFileName(purchase.id) + '.json');
+  const before = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
+  if (!purchase.createdAt) purchase.createdAt = before?.createdAt || new Date().toISOString();
   writeJSON(filePath, purchase);
-  res.json({ success: true, id: purchase.id });
+  const inventorySync = await syncPurchaseToInventory(before, purchase, readAllFromDir('products'));
+  await syncPurchaseRentalTransfers(before, purchase);
+  res.json({ success: true, id: purchase.id, inventorySync });
 });
 
-app.delete('/api/purchases/:id', (req, res) => {
+app.delete('/api/purchases/:id', async (req, res) => {
   const filePath = path.join(DATA_DIR, 'purchases', safeFileName(req.params.id) + '.json');
+  const before = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
   deleteFile(filePath);
-  res.json({ success: true });
+  const inventorySync = before
+    ? await syncPurchaseToInventory(before, null, readAllFromDir('products'))
+    : { ok: true, synced: [] };
+  if (before) await syncPurchaseRentalTransfers(before, null);
+  res.json({ success: true, inventorySync });
 });
 
 // v1.10.83 (#112) - purchase orders, a folder of their own: GST returns and
@@ -3232,7 +3781,7 @@ app.get('/api/trash', (req, res) => {
   } catch (err) { errRes(res, 500, 'server-error', err); }
 });
 
-app.post('/api/trash/:id/restore', (req, res) => {
+app.post('/api/trash/:id/restore', async (req, res) => {
   try {
     const fname = safeFileName(req.params.id) + '.json';
     const trashPath = path.join(BILL_TRASH_DIR, fname);
@@ -3242,7 +3791,9 @@ app.post('/api/trash/:id/restore', (req, res) => {
     if (fs.existsSync(billsPath)) return res.status(409).json({ error: 'An invoice with this number exists again. Rename or delete it first.' });
     fs.renameSync(trashPath, billsPath);
     invalidateCache('bills');
-    res.json({ success: true });
+    const restored = readJSON(billsPath, null);
+    const inventorySync = await syncSaleToInventory(null, restored, readAllFromDir('products'));
+    res.json({ success: true, inventorySync });
   } catch (err) { errRes(res, 500, 'server-error', err); }
 });
 
@@ -3462,8 +4013,16 @@ function startServer(port) {
       if (!PHONE_HEADLESS) console.warn("  It cannot be opened yet: start it with docker-compose.yml (docker compose up -d), not with Docker Desktop's Run button. The compose file opens port 47443 and sets your PIN.");
       else if (!currentLock()) console.warn('  It cannot be opened yet: set FGSB_PIN in docker-compose.yml to 6 or 8 digits (not CHANGE-ME), then run docker compose up -d again.');
       else console.log(`  Open https://127.0.0.1:${PHONE_PORT} on this computer, or https://<this computer's address>:${PHONE_PORT} on another device (https, not http). The browser warns once that the connection is not private: choose Advanced, then Continue.`);
-    } else console.log(`\n  Free GST Billing Software running at http://localhost:${port}`);
+    } else console.log(`\n  Lalani ERP running at http://localhost:${port}`);
     console.log(`  Data stored in: ${DATA_DIR}\n`);
+    ensureInventoryServices();
+    setTimeout(() => {
+      syncAllErpOrdersToInventory({
+        bills: readAllFromDir('bills'),
+        purchases: readAllFromDir('purchases'),
+        localProducts: readAllFromDir('products'),
+      }).catch(() => {});
+    }, 6000);
     // v1.10.85 - and the phone listener, when it was left on.
     if (PHONE_HEADLESS || phoneState.enabled) startPhoneListener();
   });
@@ -3586,9 +4145,6 @@ function localToday() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-// A template made on the Recurring screen before it stored `active` has no
-// flag at all; the screen shows those as Active, so treat them as active.
-const templateIsActive = (tpl) => tpl.active !== false;
 const templateHasEnded = (tpl, today) =>
   (tpl.endMode === 'onDate' && tpl.endDate && today > tpl.endDate)
   || (tpl.endMode === 'afterN' && tpl.maxOccurrences && (tpl.occurrencesCreated || 0) >= tpl.maxOccurrences);
@@ -3691,6 +4247,7 @@ function generateFromTemplate(tpl, today) {
       };
 
       writeJSON(path.join(DATA_DIR, 'bills', safeFileName(invoiceNumber) + '.json'), bill);
+      syncSaleToInventory(null, bill, readAllFromDir('products')).catch(() => {});
 
       // Advance the template. The day of month it started on is remembered,
       // so a schedule on the 31st comes back to the 31st after February.
@@ -3704,29 +4261,8 @@ function generateFromTemplate(tpl, today) {
 }
 
 async function processDueRecurring() {
-  const today = localToday();
-  const templates = readAllFromDir('recurring');
-  let fired = 0;
-  const yieldToLoop = () => new Promise(r => setImmediate(r));
-  for (const tpl of templates) {
-    await yieldToLoop();
-    if (!tpl || !templateIsActive(tpl)) continue;
-    if (!tpl.nextDate || tpl.nextDate > today) continue;
-    if (templateHasEnded(tpl, today)) continue;
-    try {
-      generateFromTemplate(tpl, today);
-      fired += 1;
-    } catch (err) {
-      logFatal(err, 'recurring');
-    }
-  }
-  if (fired > 0) {
-    console.log(`  Auto-generated ${fired} recurring invoice${fired !== 1 ? 's' : ''}.`);
-    // Surface the count so the frontend notification centre can pick it up.
-    const meta = readJSON(META_PATH, {});
-    meta.lastRecurringAutoFire = { date: today, count: fired, at: new Date().toISOString() };
-    writeJSON(META_PATH, meta);
-  }
+  // Recurring section removed per user request in favor of dedicated Rentals tracking.
+  return;
 }
 
 // "Generate Now" on the Recurring screen: one invoice from one template, now,
