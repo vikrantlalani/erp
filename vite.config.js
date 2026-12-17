@@ -296,7 +296,15 @@ export default defineConfig({
       '/api': {
         target: `http://localhost:${activeExpressPort}`,
         changeOrigin: true,
-      }
+      },
+      '/inv-api': {
+        target: `http://localhost:${activeExpressPort}`,
+        changeOrigin: true,
+      },
+      '/inventory-ui': {
+        target: `http://localhost:${activeExpressPort}`,
+        changeOrigin: true,
+      },
     }
   }
 })

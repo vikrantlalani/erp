@@ -2,6 +2,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const seedIfEmpty = require('./seed');
 const logger = require('./config/logger');
+const { setErpApiPort } = require('./utils/erpRentalNotify');
 
 const authRoutes = require('./routes/auth');
 const productRoutes = require('./routes/products');
@@ -84,5 +85,5 @@ function createInventoryRouter() {
   return router;
 }
 
-module.exports = { initInventoryDb, createInventoryRouter, getInventoryDbState: () => ({ ready, error: lastError }) };
+module.exports = { initInventoryDb, createInventoryRouter, getInventoryDbState: () => ({ ready, error: lastError }), setErpApiPort };
 

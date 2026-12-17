@@ -175,7 +175,7 @@ export default function Layout() {
                 if (window.parent && window.parent !== window) {
                   window.parent.postMessage({ type: 'lalani-switch-mode', mode: 'financing' }, '*');
                 } else {
-                  window.location.href = 'http://localhost:47371';
+                  window.location.href = '/';
                 }
               }}
               style={{ padding: '6px 12px' }}

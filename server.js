@@ -4169,6 +4169,7 @@ function startServer(port) {
     } else console.log(`\n  Lalani ERP running at http://localhost:${port}`);
     console.log(`  Data stored in: ${DATA_DIR}\n`);
     setEmbeddedInventoryPort(server.address().port);
+    inventoryModule?.setErpApiPort?.(server.address().port);
     ensureInventoryServices();
     setTimeout(() => {
       syncAllErpOrdersToInventory({

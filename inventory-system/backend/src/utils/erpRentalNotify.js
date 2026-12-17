@@ -1,5 +1,12 @@
 const env = globalThis.process?.env || {};
-const ERP_API = (env.LALANI_ERP_API || `http://127.0.0.1:${env.PORT || 47371}/api`).replace(/\/+$/, '');
+let erpApiPort = 0;
+function setErpApiPort(port) {
+  erpApiPort = Number(port) || 0;
+}
+function getErpApi() {
+  if (env.LALANI_ERP_API) return env.LALANI_ERP_API.replace(/\/+$/, '');
+  return `http://127.0.0.1:${erpApiPort || env.PORT || 47371}/api`;
+}
 
 /**
  * Notifies Lalani ERP whenever rentalQuantity changes in the Inventory System
@@ -10,7 +17,7 @@ async function notifyErpRentalTransfer(req, { productId, productName, delta, uni
   try {
     if (!delta || Math.round(delta) === 0) return;
     if (String(req?.headers?.['x-sync-source'] || '').toLowerCase() === 'erp') return;
-    await fetch(`${ERP_API}/rental-transfers/from-inventory`, {
+    await fetch(`${getErpApi()}/rental-transfers/from-inventory`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -26,5 +33,5 @@ async function notifyErpRentalTransfer(req, { productId, productName, delta, uni
   } catch { /* non-fatal when ERP is offline */ }
 }
 
-module.exports = { notifyErpRentalTransfer };
+module.exports = { notifyErpRentalTransfer, setErpApiPort };
 
