@@ -55,9 +55,9 @@
       worker-src  'self' blob:;
       style-src   'self' 'unsafe-inline' http://localhost:* http://127.0.0.1:*;
       font-src    'self' http://localhost:* http://127.0.0.1:* data:;
-      img-src     'self' data: blob: https://*.googleusercontent.com;
-      connect-src 'self' http://localhost:* http://127.0.0.1:* https://accounts.google.com https://www.googleapis.com https://raw.githubusercontent.com;
-      frame-src   'self' blob: http://localhost:5175 http://127.0.0.1:5175 https://accounts.google.com;
+      img-src     'self' data: blob: https://*.googleusercontent.com https://*.onrender.com;
+      connect-src 'self' http://localhost:* http://127.0.0.1:* https://*.onrender.com https://*.vercel.app wss://*.onrender.com https://accounts.google.com https://www.googleapis.com https://raw.githubusercontent.com;
+      frame-src   'self' blob: http://localhost:5175 http://127.0.0.1:5175 https://*.vercel.app https://*.onrender.com https://accounts.google.com;
       object-src  'none';
       base-uri    'self';
     " />

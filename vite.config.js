@@ -212,7 +212,7 @@ export default defineConfig({
           // POST/DELETE would need a background-sync queue (future).
           {
             urlPattern: ({ url, request }) =>
-              request.method === 'GET' && url.pathname.startsWith('/api/'),
+              request.method === 'GET' && url.origin === self.location.origin && url.pathname.startsWith('/api/'),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'api-cache',
