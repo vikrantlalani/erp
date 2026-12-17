@@ -27,14 +27,18 @@ try { sessionStorage.removeItem('fgsb-boot-retry'); } catch { /* storage blocked
 
 // Route relative /api/... requests to VITE_API_URL or saved cloud backend URL when deployed separately (e.g. Vercel -> Render)
 export const API_URL_STORAGE_KEY = 'lalani_api_base';
+const DEFAULT_CLOUD_API = 'https://erp-w22t.onrender.com';
 export function getConfiguredApiBase() {
   const envUrl = String(import.meta.env.VITE_API_URL || '').trim();
   if (envUrl) return envUrl.replace(/\/+$/, '');
   try {
-    return String(localStorage.getItem(API_URL_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
-  } catch {
-    return '';
+    const saved = String(localStorage.getItem(API_URL_STORAGE_KEY) || '').trim();
+    if (saved) return saved.replace(/\/+$/, '');
+  } catch { /* ignore */ }
+  if (typeof window !== 'undefined' && /\.vercel\.app$/i.test(window.location.hostname)) {
+    return DEFAULT_CLOUD_API;
   }
+  return '';
 }
 if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
   const origFetch = window.fetch.bind(window);

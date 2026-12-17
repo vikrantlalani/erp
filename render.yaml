@@ -5,7 +5,7 @@ services:
     plan: free
     buildCommand: npm install && npm run build
     startCommand: node server.js
-    healthCheckPath: /health
+    healthCheckPath: /healthcheck
     envVars:
       - key: NODE_VERSION
         value: "20"
@@ -13,4 +13,6 @@ services:
         value: "1"
       - key: ALLOW_ALL_ORIGINS
         value: "1"
+      - key: MONGO_URI
+        sync: false
 

@@ -40,8 +40,10 @@ import { makeSelfSignedCert, certStillGood } from './src/utils/selfSignedCert.js
 import { backupsToDelete } from './src/utils/backupKeep.js';
 import { PICTURE_DIRS, PICTURE_NAME, PICTURE_TYPE, pullPictures, pictureShelf, movePicturesOut } from './src/utils/pictureStore.js';
 import { pairPageHtml, pairPageCsp, guidePageHtml, guidePageCsp } from './src/utils/pairPage.js';
+import { loadDotEnv, initMongoAndHydrate, syncWriteToMongo, syncDeleteFromMongo, getMongoStatus } from './src/utils/mongoStore.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+loadDotEnv(__dirname);
 // v1.10.84 - data/, Saved Invoices/ and Trash/ live in APP_HOME: the folder
 // the Windows Setup wrote into home.txt, else this folder (the ZIP layout).
 let APP_HOME;
@@ -213,7 +215,97 @@ app.use((req, res, next) => {
 });
 
 app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', time: new Date().toISOString() });
+  res.json({ status: 'ok', time: new Date().toISOString(), mongodb: getMongoStatus().status });
+});
+
+app.get('/healthcheck', async (req, res) => {
+  const now = new Date();
+  const mongo = getMongoStatus();
+  const counts = {
+    bills: readAllFromDir('bills').length,
+    purchases: readAllFromDir('purchases').length,
+    receipts: readAllFromDir('receipts').length,
+    rentals: readAllFromDir('rentals').length,
+    rentalTransfers: readAllFromDir('rental-transfers').length,
+    ledgers: readAllFromDir('clients').length,
+  };
+  let extInv = { online: false };
+  if (req.query.inv === '1') {
+    extInv = await getInventoryStatus().catch(() => ({ online: false }));
+  }
+  const payload = {
+    status: 'ok',
+    service: 'Lalani ERP Backend',
+    version: process.env.npm_package_version || '1.10.89',
+    uptimeSeconds: Math.round(process.uptime()),
+    nodeVersion: process.version,
+    timestamp: now.toISOString(),
+    localTimeIST: now.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }),
+    mongodb: mongo,
+    ...(req.query.inv === '1' ? { inventory: extInv } : {}),
+    counts,
+  };
+
+  const wantsJson = req.query.format === 'json'
+    || (String(req.headers.accept || '').includes('application/json') && !String(req.headers.accept || '').includes('text/html'));
+  if (wantsJson) return res.json(payload);
+
+  const mongoColor = mongo.status === 'connected' ? '#10b981' : (mongo.status === 'not-configured' ? '#f59e0b' : '#ef4444');
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Lalani ERP — Healthcheck</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #e2e8f0; display: flex; justify-content: center; padding: 2rem 1rem; }
+    .card { width: 100%; max-width: 640px; background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 1.5rem 1.75rem; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
+    .top { display: flex; justify-content: space-between; align-items: center; gap: 1rem; border-bottom: 1px solid #1f2937; padding-bottom: 1rem; margin-bottom: 1rem; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: 1.25rem; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; font-weight: 700; padding: 0.3rem 0.75rem; border-radius: 999px; background: rgba(16,185,129,0.15); color: #34d399; border: 1px solid rgba(16,185,129,0.35); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #10b981; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.75rem; margin: 1rem 0; }
+    .stat { background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 0.75rem 0.9rem; }
+    .label { font-size: 0.72rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }
+    .val { font-size: 1.05rem; font-weight: 700; margin-top: 0.25rem; word-break: break-word; }
+    .row { display: flex; justify-content: space-between; padding: 0.45rem 0; border-bottom: 1px dashed #1e293b; font-size: 0.88rem; }
+    .links { margin-top: 1.1rem; display: flex; gap: 0.75rem; flex-wrap: wrap; font-size: 0.84rem; }
+    a, button { color: #38bdf8; text-decoration: none; background: #0f172a; border: 1px solid #1e293b; padding: 0.4rem 0.8rem; border-radius: 8px; cursor: pointer; font-size: 0.84rem; }
+    a:hover, button:hover { border-color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="top">
+      <div>
+        <h1>Lalani ERP Backend Healthcheck</h1>
+        <div style="font-size:0.8rem;color:#94a3b8;margin-top:4px;">Ready for UptimeRobot / Cron Ping · HTTP 200 OK</div>
+      </div>
+      <span class="pill"><span class="dot"></span> 200 OK · ONLINE</span>
+    </div>
+    <div class="grid">
+      <div class="stat"><div class="label">MongoDB Persistence</div><div class="val" style="color:${mongoColor}">${mongo.status.toUpperCase()}${mongo.dbName ? ` (${mongo.dbName})` : ''}</div></div>
+      <div class="stat"><div class="label">Server Uptime</div><div class="val">${payload.uptimeSeconds}s</div></div>
+      <div class="stat"><div class="label">Runtime</div><div class="val">Node ${payload.nodeVersion}</div></div>
+    </div>
+    <div class="row"><span>Timestamp (IST)</span><strong>${payload.localTimeIST}</strong></div>
+    <div class="row"><span>Sales Invoices</span><strong>${counts.bills}</strong></div>
+    <div class="row"><span>Purchase Bills</span><strong>${counts.purchases}</strong></div>
+    <div class="row"><span>Receipts</span><strong>${counts.receipts}</strong></div>
+    <div class="row"><span>Rentals / Transfers</span><strong>${counts.rentals} / ${counts.rentalTransfers}</strong></div>
+    <div class="row"><span>Ledgers</span><strong>${counts.ledgers}</strong></div>
+    ${mongo.error ? `<div class="row" style="color:#f87171;"><span>Mongo Warning</span><strong>${String(mongo.error).replace(/</g, '&lt;')}</strong></div>` : ''}
+    <div class="links">
+      <button onclick="location.reload()">Ping Again</button>
+      <a href="/healthcheck?format=json">JSON Response</a>
+      <a href="/health">/health</a>
+      <a href="/api/version">/api/version</a>
+    </div>
+  </div>
+</body>
+</html>`;
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(200).send(html);
 });
 
 // v1.10.0 — Body size lowered from 50mb → 5mb. Legit invoice payloads
@@ -427,6 +519,7 @@ function writeJSON(filePath, data) {
   const inBooks = path.resolve(filePath, '..', '..') === path.resolve(DATA_DIR);
   const record = inBooks && PICTURE_DIRS.has(parentDir) ? pullPictures(data, pictures.save) : data;
   writeFileAtomic(filePath, JSON.stringify(record, null, 2));
+  syncWriteToMongo(DATA_DIR, filePath, record);
   // Invalidate cache for the parent directory
   if (DIRS.includes(parentDir)) invalidateCache(parentDir);
 }
@@ -434,6 +527,7 @@ function writeJSON(filePath, data) {
 // Helper: delete file (with cache invalidation)
 function deleteFile(filePath) {
   if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  syncDeleteFromMongo(DATA_DIR, filePath);
   const parentDir = path.basename(path.dirname(filePath));
   if (DIRS.includes(parentDir)) invalidateCache(parentDir);
 }
@@ -4326,6 +4420,8 @@ app.post('/api/recurring/:id/generate', (req, res) => {
 });
 
 // (--after-pid, the wait for the old copy on Restart, is at the top: before the lock.)
+await initMongoAndHydrate(DATA_DIR, [...DIRS, 'edit-history']);
+for (const d of DIRS) invalidateCache(d);
 startServer(STARTING_PORT);
 // Fire once after a short delay so the listener is up first; then once a day
 // for users whose server stays up >24h.

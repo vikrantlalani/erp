@@ -16,6 +16,9 @@ release-build
 # Node.js for the Windows Setup, downloaded and checked by scripts/build-installer.mjs
 .installer-cache
 *.local
+.env
+.env.*
+!.env.example
 
 # Invoice data (personal/financial - keep local only)
 data/
