@@ -52,9 +52,13 @@ router.post('/', protect, validate(schemas.purchaseOrder), async (req, res, next
 
 router.put('/erp-sync', protect, async (req, res, next) => {
   try {
-    const { poNumber, supplierName, items, totalAmount, notes, cancelled, status } = req.body;
+    const { poNumber, supplierName, items, totalAmount, notes, cancelled, deleted, status } = req.body;
     const nextStatus = ['PENDING', 'APPROVED', 'RECEIVED', 'CANCELLED'].includes(status) ? status : 'RECEIVED';
     if (!poNumber) return res.status(400).json({ error: 'poNumber is required' });
+    if (deleted) {
+      const removed = await PurchaseOrder.findOneAndDelete({ poNumber });
+      return res.json({ deleted: true, po: removed });
+    }
     if (cancelled || !Array.isArray(items) || items.length === 0) {
       const updated = await PurchaseOrder.findOneAndUpdate(
         { poNumber },

@@ -331,7 +331,11 @@ async function syncPurchaseOrderRecord(purchase, beforePurchase, indexes, localM
     if (!purchase || src.status === 'cancelled') {
       await authedRequest('/orders/erp-sync', {
         method: 'PUT',
-        body: JSON.stringify({ poNumber, cancelled: true, notes: 'Removed or cancelled in Lalani ERP' }),
+        body: JSON.stringify({
+          poNumber,
+          ...(!purchase ? { deleted: true } : { cancelled: true }),
+          notes: !purchase ? 'Deleted in Lalani ERP' : 'Cancelled in Lalani ERP',
+        }),
       });
       return;
     }
@@ -378,7 +382,11 @@ async function syncSaleOrderRecord(bill, beforeBill, indexes, localMap) {
     if (!bill || bill.status === 'cancelled') {
       await authedRequest('/sales/erp-sync', {
         method: 'PUT',
-        body: JSON.stringify({ orderNumber, cancelled: true, notes: 'Removed or cancelled in Lalani ERP' }),
+        body: JSON.stringify({
+          orderNumber,
+          ...(!bill ? { deleted: true } : { cancelled: true }),
+          notes: !bill ? 'Deleted in Lalani ERP' : 'Cancelled in Lalani ERP',
+        }),
       });
       return;
     }
@@ -739,7 +747,7 @@ export async function syncErpRentalToInventory(rental, localProducts = [], cance
     if (cancelled) {
       await authedRequest('/sales/erp-sync', {
         method: 'PUT',
-        body: JSON.stringify({ orderNumber, cancelled: true, notes: 'Rental deleted in Lalani ERP' }),
+        body: JSON.stringify({ orderNumber, deleted: true, notes: 'Rental deleted in Lalani ERP' }),
       });
       return;
     }

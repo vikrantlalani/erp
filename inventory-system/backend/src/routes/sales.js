@@ -1,6 +1,7 @@
 const express = require('express');
 const SaleOrder = require('../models/SaleOrder');
 const Customer = require('../models/Customer');
+const Payment = require('../models/Payment');
 const { protect } = require('../middleware/auth');
 
 const router = express.Router();
@@ -48,10 +49,17 @@ router.put('/erp-sync', protect, async (req, res, next) => {
       paymentStatus = 'PENDING',
       status = 'CONFIRMED',
       notes = '',
-      cancelled = false
+      cancelled = false,
+      deleted = false
     } = req.body;
     if (!orderNumber) return res.status(400).json({ error: 'orderNumber is required' });
     const normOrderNo = String(orderNumber).trim().toUpperCase();
+
+    if (deleted) {
+      const removed = await SaleOrder.findOneAndDelete({ orderNumber: normOrderNo });
+      await Payment.deleteMany({ orderNumber: normOrderNo });
+      return res.json({ deleted: true, order: removed });
+    }
 
     if (cancelled || status === 'CANCELLED' || !Array.isArray(items) || items.length === 0) {
       const updated = await SaleOrder.findOneAndUpdate(
