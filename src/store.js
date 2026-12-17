@@ -172,7 +172,7 @@ export const applyStockChanges = async (changes) => {
   const products = await getAllProducts();
   const saved = [];
   for (const next of stockUpdates(products, changes)) { // services left out (#121)
-    await saveProduct(next);
+    await saveProduct(next, { skipInventoryStockSync: true });
     saved.push(next);
   }
   return saved;
@@ -581,8 +581,9 @@ export const getAllProducts = async () => {
   return [...merged.values()].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
 };
 
-export const saveProduct = async (product) => {
-  const res = await apiFetch(`${API}/products`, { method: 'POST', body: JSON.stringify(product) });
+export const saveProduct = async (product, { skipInventoryStockSync = false } = {}) => {
+  const qs = skipInventoryStockSync ? '?skipStockSync=1' : '';
+  const res = await apiFetch(`${API}/products${qs}`, { method: 'POST', body: JSON.stringify(product) });
   if (res.id) product.id = res.id;
   return product;
 };

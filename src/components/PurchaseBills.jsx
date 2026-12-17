@@ -1058,7 +1058,7 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
       if (editingId) await restampDebitNotes([purchase]);
       try {
         if (!plan) throw new Error('no products');
-        await Promise.all(plan.writes.map(p => saveProduct(p)));
+        await Promise.all(plan.writes.map(p => saveProduct(p, { skipInventoryStockSync: true })));
         // #255 - an MRP typed on a line that differs from its product's is now the product's.
         const mrpNote = plan.mrpUpdated.length ? ` MRP updated in Products for ${plan.mrpUpdated.join(', ')}.` : '';
         toast((editingId ? 'Purchase updated.' : from2b ? 'Purchase added. Back to GSTR-2B.' : 'Purchase added — items synced to Products.') + mrpNote, 'success', mrpNote ? 6000 : undefined);
@@ -1110,7 +1110,7 @@ export default function PurchaseBills({ onOpenGstReturns, startTab = 'bills' } =
     const minus = purchaseStockReversal(products, bill?.items);
     await Promise.all(Object.entries(minus).map(([pid, qty]) => {
       const prod = products.find(p => p.id === pid);
-      return saveProduct({ ...prod, stock: roundQty((Number(prod.stock) || 0) + sign * qty) });
+      return saveProduct({ ...prod, stock: roundQty((Number(prod.stock) || 0) + sign * qty) }, { skipInventoryStockSync: true });
     }));
   };
 

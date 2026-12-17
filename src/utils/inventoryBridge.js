@@ -799,7 +799,7 @@ export async function syncErpRentalToInventory(rental, localProducts = [], cance
 /**
  * Syncs an ERP product create/update/delete (for goods) to Inventory System.
  */
-export async function syncProductToInventory(beforeProduct, afterProduct) {
+export async function syncProductToInventory(beforeProduct, afterProduct, { syncStock = true } = {}) {
   try {
     const src = afterProduct || beforeProduct;
     if (!src || src.kind === 'service' || !String(src.name || '').trim()) return { ok: true, skipped: true };
@@ -855,7 +855,7 @@ export async function syncProductToInventory(beforeProduct, afterProduct) {
     }
 
     if (target?.extProductId) {
-      const stockDelta = Math.round((Number(afterProduct.stock) || 0) - (Number(beforeProduct?.stock) || 0));
+      const stockDelta = syncStock ? Math.round((Number(afterProduct.stock) || 0) - (Number(beforeProduct?.stock) || 0)) : 0;
       if (stockDelta !== 0) {
         await adjustInventoryStock(
           target.extProductId,

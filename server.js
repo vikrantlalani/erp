@@ -955,7 +955,7 @@ app.post('/api/products', async (req, res) => {
   const filePath = path.join(DATA_DIR, 'products', safeFileName(product.id) + '.json');
   const before = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
   writeJSON(filePath, product);
-  const inventorySync = await syncProductToInventory(before, product);
+  const inventorySync = await syncProductToInventory(before, product, { syncStock: req.query.skipStockSync !== '1' });
   if (inventorySync?.extProductId && !product.extProductId) {
     product.extProductId = inventorySync.extProductId;
     writeJSON(filePath, product);

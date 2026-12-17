@@ -1,4 +1,5 @@
 import { amountDue, clientKey, countsAsSales, isCancelledBill, parseLocalDate, salesSign } from '../utils.js';
+import { bookLines, moneyAccounts } from './accounts.js';
 
 export const LEDGER_ACCOUNT_GROUPS = [
   { id: 'Sundry Debtors', label: 'Sundry Debtors (Customers)', short: 'Sundry Debtors', category: 'party', defaultBalanceSide: 'receivable', hint: 'Customers and companies you bill' },
@@ -73,13 +74,14 @@ const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
  * Builds a Tally-style chronological ledger statement:
  * Date, Particulars, Voucher Type, Voucher No, Debit (Dr), Credit (Cr), Running Balance.
  */
-export function buildTallyVoucherRows(ledger, { bills = [], receipts = [], purchases = [], expenses = [], rentalTransfers = [], opening = null } = {}) {
+export function buildTallyVoucherRows(ledger, { bills = [], receipts = [], purchases = [], expenses = [], rentalTransfers = [], cashEntries = [], transfers = [], suppliers = [], opening = null } = {}) {
   const rows = [];
   const name = ledger?.name || '';
   const type = ledgerTypeOf(ledger);
   const key = clientKey(name);
   const ledgerId = ledger?.id || '';
   const isRentalLedger = !!ledger?.isSystemRental || key === 'rentalaccount' || key === 'rentala/c' || key === 'rental';
+  const isCashBankLedger = type === 'Cash-in-Hand' || type === 'Bank Accounts';
   const matchesParty = (rowName, rowLedgerId) => {
     if (ledgerId && rowLedgerId && rowLedgerId === ledgerId) return true;
     return !!key && clientKey(rowName) === key;
@@ -106,11 +108,39 @@ export function buildTallyVoucherRows(ledger, { bills = [], receipts = [], purch
     });
   }
 
+  // 0. Unified Cash & Bank ledger: mirrors all Cash & Bank inflows/outflows
+  // (sales, purchases, receipts, rental receipts, expenses, transfers, cash entries)
+  if (isCashBankLedger) {
+    const lines = bookLines({ bills, receipts, expenses, purchases, suppliers, cashEntries, transfers }, moneyAccounts())
+      .filter((l) => !l.dropped);
+    for (const l of lines) {
+      const amt = r2(l.amount);
+      if (amt <= 0) continue;
+      const vType = l.source === 'purchase' ? 'Purchase'
+        : l.source === 'invoice' ? 'Sales'
+        : l.source === 'receipts' ? 'Receipt'
+        : l.source === 'expenses' ? 'Payment'
+        : l.kind === 'opening' ? 'Opening'
+        : 'Cash & Bank';
+      const particulars = l.name ? `${l.label || vType} · ${l.name}` : (l.label || l.category || vType);
+      rows.push({
+        id: `cb:${l.key || `${l.source}:${l.date}:${amt}`}`,
+        date: l.date || '',
+        particulars,
+        voucherType: vType,
+        voucherNo: l.invoiceNumber || l.receiptNo || '—',
+        debit: l.type === 'in' ? amt : 0,
+        credit: l.type === 'out' ? amt : 0,
+        sortKey: `1_${l.date || ''}_${l.at || l.key || ''}`,
+      });
+    }
+  }
+
   const seenPaymentKeys = new Set();
 
   // 1. Sales Invoices / Credit Notes / Sales Ledger postings
   const isSalesIncomeAccount = type === 'Sales Accounts';
-  for (const b of bills) {
+  for (const b of (isCashBankLedger ? [] : bills)) {
     if (isCancelledBill(b)) continue;
     const isPartyMatch = matchesParty(b.clientName, b.ledgerId);
     const hasExplicitSalesLedger = !!b.salesLedgerId;
@@ -171,7 +201,7 @@ export function buildTallyVoucherRows(ledger, { bills = [], receipts = [], purch
   }
 
   // 2. Standalone / On-account Receipts & Rental Receipts (Cash & Bank Dr to Rental Cr)
-  for (const r of receipts) {
+  for (const r of (isCashBankLedger ? [] : receipts)) {
     const isRentalReceiptMatch = isRentalLedger && (r.isRentalReceipt || clientKey(r.ledgerName) === key);
     if (!isRentalReceiptMatch && !matchesParty(r.clientName, r.ledgerId)) continue;
     if (r.id && seenPaymentKeys.has(r.id)) continue;
@@ -195,7 +225,7 @@ export function buildTallyVoucherRows(ledger, { bills = [], receipts = [], purch
 
   // 3. Purchase Bills (for Sundry Creditors or Purchase Accounts)
   const isPurchaseAccount = type === 'Purchase Accounts';
-  for (const p of purchases) {
+  for (const p of (isCashBankLedger ? [] : purchases)) {
     const isSupplier = matchesParty(p.supplierName, p.ledgerId);
     const hasExplicitPurchaseLedger = !!(p.purchaseLedgerId || p.ledgerId);
     const isPurchaseLedgerMatch = (ledgerId && (p.purchaseLedgerId === ledgerId || p.ledgerId === ledgerId))
@@ -246,7 +276,7 @@ export function buildTallyVoucherRows(ledger, { bills = [], receipts = [], purch
   }
 
   // 4. Expenses matching this ledger (vendor or category)
-  for (const e of expenses) {
+  for (const e of (isCashBankLedger ? [] : expenses)) {
     const matchVendor = matchesParty(e.vendorName, e.ledgerId);
     const matchCat = !!key && clientKey(e.category) === key;
     if (!matchVendor && !matchCat) continue;

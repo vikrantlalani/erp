@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { BookOpen, Search, FileText, ChevronDown, ChevronUp, Trash2, X, MessageCircle, Mail, Plus, Edit3, Copy, Upload, Download, Eye, IndianRupee, Send } from 'lucide-react';
 import HelpButton from './HelpButton';
 import PageHeader, { BarButton } from './PageHeader';
-import { getAllClients, getAllBills, deleteClient, saveClient, saveBill, getProfile, deleteReceipt, trashBill, getAllReceipts, getAllPurchases, getAllExpenses, getAllRentalTransfers } from '../store';
+import { getAllClients, getAllBills, deleteClient, saveClient, saveBill, getProfile, deleteReceipt, trashBill, getAllReceipts, getAllPurchases, getAllExpenses, getAllRentalTransfers, getAllCashEntries, getAllTransfers, getAllSuppliers } from '../store';
 import { formatCurrency, INVOICE_TYPES, markPaidPatch, markUnpaidPatch, salesSign, countsAsSales, isCancelledBill, amountDue, localToday, parseLocalDate, belongsToProfile, businessKeyOf } from '../utils';
 import { getPrintSettings } from '../utils/printSettings';
 import { sendPdfOnWhatsApp, invoiceShareMessage, openWhatsAppShare } from '../utils/share';
@@ -76,6 +76,9 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
   const [purchases, setPurchases] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [rentalTransfers, setRentalTransfers] = useState([]);
+  const [cashEntries, setCashEntries] = useState([]);
+  const [transfers, setTransfers] = useState([]);
+  const [suppliers, setSuppliers] = useState([]);
   const [accountFilter, setAccountFilter] = useState('all');
   const [ledgerViewTab, setLedgerViewTab] = useState('statement');
   const [pdfPreview, setPdfPreview] = useState(null);
@@ -101,6 +104,9 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
       getAllPurchases().then((p) => setPurchases((p || []).filter((x) => belongsToProfile(x, prof)))).catch(() => {});
       getAllExpenses().then((e) => setExpenses((e || []).filter((x) => belongsToProfile(x, prof)))).catch(() => {});
       getAllRentalTransfers().then((t) => setRentalTransfers(Array.isArray(t) ? t : [])).catch(() => {});
+      getAllCashEntries().then((ce) => setCashEntries((ce || []).filter((x) => belongsToProfile(x, prof)))).catch(() => {});
+      getAllTransfers().then((tr) => setTransfers((tr || []).filter((x) => belongsToProfile(x, prof)))).catch(() => {});
+      getAllSuppliers().then((su) => setSuppliers((su || []).filter((x) => belongsToProfile(x, prof)))).catch(() => {});
     } catch {
       toast('Failed to load ledgers', 'error');
     }
@@ -955,7 +961,7 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
             const isExpanded = expandedClient === clientName;
             const clientBills = isExpanded ? getClientBills(clientName) : [];
             const ledgerObj = savedClient || { name: clientName, accountType };
-            const tallyStmt = buildTallyVoucherRows(ledgerObj, { bills, receipts, purchases, expenses, rentalTransfers, opening: stats.opening });
+            const tallyStmt = buildTallyVoucherRows(ledgerObj, { bills, receipts, purchases, expenses, rentalTransfers, cashEntries, transfers, suppliers, opening: stats.opening });
             const closing = tallyStmt.closingBalance;
             const hasNonSalesVouchers = accountType !== 'Sundry Debtors' || tallyStmt.rows.some((r) => r.voucherType === 'Purchase' || r.voucherType === 'Payment' || r.voucherType === 'Transfer');
             const cardTotalDr = hasNonSalesVouchers ? tallyStmt.totalDebit : stats.total;
