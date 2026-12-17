@@ -1,6 +1,7 @@
 import express from 'express';
+import { createRequire } from 'module';
 import { installPriceUpdates } from './src/utils/productUpdates.js';
-import { getInventoryStatus, getExternalCatalog, syncPurchaseToInventory, syncSaleToInventory, ensureInventoryServices, syncAllErpOrdersToInventory, getExternalRentals, syncRentalPaymentsToReceipts, syncErpRentalToInventory, adjustRentalAllocationDelta, recordExternalRentalPayment } from './src/utils/inventoryBridge.js';
+import { getInventoryStatus, getExternalCatalog, syncPurchaseToInventory, syncSaleToInventory, ensureInventoryServices, syncAllErpOrdersToInventory, getExternalRentals, syncRentalPaymentsToReceipts, syncErpRentalToInventory, adjustRentalAllocationDelta, recordExternalRentalPayment, setEmbeddedInventoryPort } from './src/utils/inventoryBridge.js';
 // v1.10.0 — `cors` package no longer imported. The CORS-lockdown
 // middleware below is intentionally custom + strict (localhost only)
 // where `cors()` echoed `*` for every origin.
@@ -44,6 +45,14 @@ import { loadDotEnv, initMongoAndHydrate, syncWriteToMongo, syncDeleteFromMongo,
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 loadDotEnv(__dirname);
+
+let inventoryModule = null;
+try {
+  const cjsRequire = createRequire(import.meta.url);
+  inventoryModule = cjsRequire('./inventory-system/backend/src/mountInventory.js');
+} catch (err) {
+  console.warn('  Embedded Inventory module note:', err?.message || err);
+}
 // v1.10.84 - data/, Saved Invoices/ and Trash/ live in APP_HOME: the folder
 // the Windows Setup wrote into home.txt, else this folder (the ZIP layout).
 let APP_HOME;
@@ -307,6 +316,10 @@ app.get('/healthcheck', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.status(200).send(html);
 });
+
+if (inventoryModule?.createInventoryRouter) {
+  app.use('/inv-api', inventoryModule.createInventoryRouter());
+}
 
 // v1.10.0 — Body size lowered from 50mb → 5mb. Legit invoice payloads
 // are single-digit kilobytes; a full import archive with 5000 bills fits
@@ -3506,6 +3519,7 @@ function sendPhoneIndex(req, res) {
 }
 app.use((req, res, next) => (req.socket.encrypted && req.method === 'GET' && (req.path === '/' || req.path === '/index.html') && fs.existsSync(indexPath)
   ? sendPhoneIndex(req, res) : next()));
+app.use('/inventory-ui', express.static(path.join(distPath, 'inventory-ui'), { fallthrough: true }));
 app.use(express.static(distPath, { fallthrough: true })); // fallthrough = ok if dist doesn't exist
 
 // ============================================================
@@ -3997,6 +4011,10 @@ app.get('{*path}', (req, res) => {
   if (req.path.startsWith('/assets/') || /\.(m?js|css|map|wasm|json|png|svg|ico|woff2?)$/i.test(req.path)) {
     return res.status(404).type('text/plain').send('Not found');
   }
+  if (req.path.startsWith('/inventory-ui')) {
+    const invIndex = path.join(distPath, 'inventory-ui', 'index.html');
+    if (fs.existsSync(invIndex)) return res.sendFile(invIndex);
+  }
   if (fs.existsSync(indexPath)) {
     return req.socket.encrypted ? sendPhoneIndex(req, res) : res.sendFile(indexPath);
   }
@@ -4150,6 +4168,7 @@ function startServer(port) {
       else console.log(`  Open https://127.0.0.1:${PHONE_PORT} on this computer, or https://<this computer's address>:${PHONE_PORT} on another device (https, not http). The browser warns once that the connection is not private: choose Advanced, then Continue.`);
     } else console.log(`\n  Lalani ERP running at http://localhost:${port}`);
     console.log(`  Data stored in: ${DATA_DIR}\n`);
+    setEmbeddedInventoryPort(server.address().port);
     ensureInventoryServices();
     setTimeout(() => {
       syncAllErpOrdersToInventory({
@@ -4422,6 +4441,9 @@ app.post('/api/recurring/:id/generate', (req, res) => {
 // (--after-pid, the wait for the old copy on Restart, is at the top: before the lock.)
 await initMongoAndHydrate(DATA_DIR, [...DIRS, 'edit-history']);
 for (const d of DIRS) invalidateCache(d);
+if (inventoryModule?.initInventoryDb) {
+  await inventoryModule.initInventoryDb().catch(() => {});
+}
 startServer(STARTING_PORT);
 // Fire once after a short delay so the listener is up first; then once a day
 // for users whose server stays up >24h.

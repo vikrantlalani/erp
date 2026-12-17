@@ -19,6 +19,10 @@ release-build
 .env
 .env.*
 !.env.example
+inventory-system/**/node_modules
+inventory-system/**/dist
+inventory-system/**/logs
+inventory-system/**/.env
 
 # Invoice data (personal/financial - keep local only)
 data/

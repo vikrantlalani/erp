@@ -14,8 +14,15 @@ import { baseQty } from '../utils.js';
 import { isTwoBPlaceholder } from './gstr2bBill.js';
 
 const env = globalThis.process?.env || {};
-const EXT_API_BASE = (env.LALANI_INVENTORY_API || 'http://127.0.0.1:5001/api').replace(/\/+$/, '');
-const EXT_UI_URL = (env.LALANI_INVENTORY_UI || 'http://localhost:5175').replace(/\/+$/, '');
+let embeddedPort = 0;
+export function setEmbeddedInventoryPort(port) {
+  embeddedPort = Number(port) || 0;
+}
+const getExtApiBase = () => {
+  if (env.LALANI_INVENTORY_API) return env.LALANI_INVENTORY_API.replace(/\/+$/, '');
+  return `http://127.0.0.1:${embeddedPort || 47371}/inv-api`;
+};
+const EXT_UI_URL = (env.LALANI_INVENTORY_UI || '/inventory-ui/').replace(/\/+$/, '') + '/';
 const EXT_EMAIL = env.LALANI_INVENTORY_EMAIL || 'admin@lalanicomputers.com';
 const EXT_PASSWORD = env.LALANI_INVENTORY_PASSWORD || 'password123';
 const EXT_LOCATION_ID = env.LALANI_INVENTORY_LOCATION || 'store-fort';
@@ -40,10 +47,11 @@ function isPortOpen(port, host = '127.0.0.1') {
 }
 
 /**
- * Ensures the Inventory backend (:5001) and built Inventory UI (:5175) are running
- * alongside Lalani ERP so switching to Inventory never hits a refused connection.
+ * Embedded Inventory System runs inside server.js (/inv-api and /inventory-ui/).
+ * Falls back to spawning external services only when explicitly configured via env.
  */
 export async function ensureInventoryServices() {
+  if (!env.LALANI_INVENTORY_API) return;
   try {
     const backendDir = path.join(EXT_ROOT, 'backend');
     const backendEntry = path.join(backendDir, 'src', 'server.js');
@@ -107,7 +115,7 @@ async function getToken(forceRefresh = false) {
   if (!forceRefresh && cachedToken && Date.now() - cachedAt < TOKEN_TTL_MS) {
     return cachedToken;
   }
-  const { ok, status, data } = await fetchJson(`${EXT_API_BASE}/auth/login`, {
+  const { ok, status, data } = await fetchJson(`${getExtApiBase()}/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: EXT_EMAIL, password: EXT_PASSWORD }),
@@ -122,7 +130,7 @@ async function getToken(forceRefresh = false) {
 
 async function authedRequest(apiPath, options = {}) {
   let token = await getToken(false);
-  const run = async (t) => fetchJson(`${EXT_API_BASE}${apiPath}`, {
+  const run = async (t) => fetchJson(`${getExtApiBase()}${apiPath}`, {
     ...options,
     headers: {
       ...(options.headers || {}),
@@ -143,7 +151,7 @@ export async function getInventoryStatus() {
     const catalog = await getExternalCatalog();
     return {
       online: true,
-      apiBase: EXT_API_BASE,
+      apiBase: getExtApiBase(),
       uiUrl: EXT_UI_URL,
       locationId: EXT_LOCATION_ID,
       productCount: catalog.length,
@@ -151,7 +159,7 @@ export async function getInventoryStatus() {
   } catch (err) {
     return {
       online: false,
-      apiBase: EXT_API_BASE,
+      apiBase: getExtApiBase(),
       uiUrl: EXT_UI_URL,
       locationId: EXT_LOCATION_ID,
       error: err?.message || 'Inventory service unreachable',

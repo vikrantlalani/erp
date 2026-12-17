@@ -1,9 +1,12 @@
 {
   "rewrites": [
     {
+      "source": "/inventory-ui/(.*)",
+      "destination": "/inventory-ui/index.html"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
   ]
 }
-

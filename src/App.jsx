@@ -169,7 +169,7 @@ function App() {
   const [appMode, setAppMode] = useState(() => {
     try { return sessionStorage.getItem('lalani_app_mode') === 'inventory' ? 'inventory' : 'financing'; } catch { return 'financing'; }
   });
-  const [extStatus, setExtStatus] = useState({ online: false, uiUrl: 'http://localhost:5175' });
+  const [extStatus, setExtStatus] = useState({ online: false, uiUrl: '/inventory-ui/' });
   const switchAppMode = (nextMode) => {
     const mode = nextMode === 'inventory' ? 'inventory' : 'financing';
     setAppMode(mode);
@@ -1116,7 +1116,7 @@ function App() {
                 Shortcut: <kbd className="erp-kbd">Alt+I</kbd>
               </span>
               <a
-                href={extStatus.uiUrl || 'http://localhost:5175'}
+                href={extStatus.uiUrl || '/inventory-ui/'}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-secondary"
@@ -1128,7 +1128,7 @@ function App() {
           </div>
           <iframe
             title="Lalani Computers Inventory & Sales CRM"
-            src={extStatus.uiUrl || 'http://localhost:5175'}
+            src={extStatus.uiUrl || '/inventory-ui/'}
             className="erp-inventory-iframe"
           />
         </div>
