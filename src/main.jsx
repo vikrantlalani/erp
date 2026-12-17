@@ -25,6 +25,18 @@ import './index.css'
 window.__fgsbBooted = true;
 try { sessionStorage.removeItem('fgsb-boot-retry'); } catch { /* storage blocked */ }
 
+// Route relative /api/... requests to VITE_API_URL when deployed separately (e.g. Vercel -> Render)
+const API_BASE = String(import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+if (API_BASE && typeof window !== 'undefined' && typeof window.fetch === 'function') {
+  const origFetch = window.fetch.bind(window);
+  window.fetch = (input, init) => {
+    if (typeof input === 'string' && input.startsWith('/api/')) {
+      return origFetch(`${API_BASE}${input}`, init);
+    }
+    return origFetch(input, init);
+  };
+}
+
 // v1.10.2 — Deferred SW update. Prior code called `updateSW(true)`
 // inside `onNeedRefresh` which triggers `location.reload()` immediately.
 // If the user was mid-invoice (typing line items, editing terms), that

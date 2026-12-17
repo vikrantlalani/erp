@@ -115,10 +115,12 @@ const persistedPort = (() => {
     return (isFinite(n) && n >= 1024 && n <= 65535) ? n : null;
   } catch { return null; }
 })();
-const STARTING_PORT = persistedPort || DEFAULT_PORT;
+const STARTING_PORT = Number(process.env.PORT) || persistedPort || DEFAULT_PORT;
 const MAX_PORT_SCAN = 50; // 47371 → 47420 is enough headroom for any conceivable collision
+const IS_CLOUD = Boolean(process.env.PORT || process.env.RENDER || process.env.VERCEL);
 
 const app = express();
+app.set('trust proxy', 1);
 const PHONE_HEADLESS = process.env.FGSB_PHONE_ACCESS === '1';
 
 // v1.10.85 - the first check of every request. On the 127.0.0.1 listener it
@@ -148,28 +150,62 @@ app.use(createPhoneGate({
 // They still carry Host: evil.example, so only the app's own names are
 // answered. (Phone access, when it comes, checks its own listener's Host.)
 const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+const CLOUD_HOST_RE = /^[a-z0-9.-]+\.(onrender\.com|vercel\.app)(:\d+)?$/i;
+const extraHosts = new Set(
+  String(process.env.ALLOWED_HOSTS || '')
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean)
+);
 app.use((req, res, next) => {
   // The phone listener checked its own Host and Origin in the gate above.
-  if (req.socket.encrypted || LOCAL_HOST_RE.test(String(req.headers.host || ''))) return next();
-  return res.status(403).json({ error: 'This app only answers http://localhost' });
+  const host = String(req.headers.host || '').trim().toLowerCase();
+  const hostOnly = host.split(':')[0];
+  if (
+    req.socket.encrypted
+    || IS_CLOUD
+    || process.env.ALLOW_ALL_HOSTS === '1'
+    || LOCAL_HOST_RE.test(host)
+    || CLOUD_HOST_RE.test(host)
+    || extraHosts.has(host)
+    || extraHosts.has(hostOnly)
+  ) return next();
+  return res.status(403).json({ error: 'Host not allowed' });
 });
+
+const extraOrigins = new Set(
+  [process.env.FRONTEND_URL, process.env.CORS_ORIGINS, process.env.ALLOWED_ORIGINS]
+    .filter(Boolean)
+    .flatMap(v => String(v).split(','))
+    .map(s => s.trim().replace(/\/+$/, '').toLowerCase())
+    .filter(Boolean)
+);
+const isAllowedCorsOrigin = (origin) => {
+  if (!origin) return true;
+  if (process.env.ALLOW_ALL_ORIGINS === '1') return true;
+  const clean = String(origin).trim().replace(/\/+$/, '').toLowerCase();
+  if (
+    /^https?:\/\/localhost(:\d+)?$/i.test(clean)
+    || /^https?:\/\/127\.0\.0\.1(:\d+)?$/i.test(clean)
+    || /^https?:\/\/\[::1\](:\d+)?$/i.test(clean)
+    || /^https:\/\/[a-z0-9.-]+\.vercel\.app$/i.test(clean)
+    || /^https:\/\/[a-z0-9.-]+\.onrender\.com$/i.test(clean)
+  ) return true;
+  return extraOrigins.has(clean);
+};
 
 app.use((req, res, next) => {
   if (req.socket.encrypted) return next(); // same-origin only, checked in the gate
   const origin = req.headers.origin;
-  const allow =
-    !origin ||
-    /^https?:\/\/localhost(:\d+)?$/i.test(origin) ||
-    /^https?:\/\/127\.0\.0\.1(:\d+)?$/i.test(origin) ||
-    /^https?:\/\/\[::1\](:\d+)?$/i.test(origin);
-  if (!allow) {
+  if (!isAllowedCorsOrigin(origin)) {
     return res.status(403).json({ error: 'Cross-origin request refused' });
   }
   if (origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Sync-Source,X-Requested-With');
   }
   if (req.method === 'OPTIONS') return res.status(204).end();
   next();
@@ -3977,7 +4013,7 @@ process.on('unhandledRejection', (err) => { console.error(`  Unexpected error (t
 // v1.10.85 - always, Docker too: FGSB_ALLOW_UNSAFE_LAN (every address, no
 // login) is gone. Other devices reach the app only through phone access
 // (PHONE / TABLET ACCESS above: HTTPS, pairing, PIN).
-const LISTEN_HOST = '127.0.0.1';
+const LISTEN_HOST = process.env.HOST || (IS_CLOUD ? '0.0.0.0' : '127.0.0.1');
 if (process.env.FGSB_ALLOW_UNSAFE_LAN) {
   console.warn('  FGSB_ALLOW_UNSAFE_LAN is no longer used: the app answers 127.0.0.1 only. For phones and other PCs set FGSB_PHONE_ACCESS=1 and FGSB_PIN (see docker-compose.yml).');
 }
