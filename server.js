@@ -78,8 +78,9 @@ const LOCK_FILE = path.join(DATA_DIR, LOCK_NAME);
 // when THIS server answers on its port, not anything else that happens to.
 const LOCK_ID = crypto.randomUUID();
 const LOCK_HOST = os.hostname();
+const IS_CLOUD_ENV = Boolean(process.env.PORT || process.env.RENDER || process.env.VERCEL);
 try { makeDir(DATA_DIR); } catch { /* reported below */ }
-{
+if (!IS_CLOUD_ENV) {
   const lock = await acquireLock(LOCK_FILE, { pid: process.pid, host: LOCK_HOST, id: LOCK_ID, identify: portIdentity });
   if (!lock.ok) {
     if (lock.reason === 'other-host') {
@@ -209,6 +210,10 @@ app.use((req, res, next) => {
   }
   if (req.method === 'OPTIONS') return res.status(204).end();
   next();
+});
+
+app.get('/health', (_req, res) => {
+  res.json({ status: 'ok', time: new Date().toISOString() });
 });
 
 // v1.10.0 — Body size lowered from 50mb → 5mb. Legit invoice payloads

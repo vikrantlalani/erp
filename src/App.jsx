@@ -160,6 +160,9 @@ function App() {
     try { return !localStorage.getItem('freegstbill_onboarded'); } catch { return false; }
   });
   const [serverDown, setServerDown] = useState(false);
+  const [cloudApiInput, setCloudApiInput] = useState(() => {
+    try { return String(import.meta.env.VITE_API_URL || localStorage.getItem('lalani_api_base') || '').trim(); } catch { return ''; }
+  });
   const retryTimer = useRef(null);
 
   const [appMode, setAppMode] = useState(() => {
@@ -1011,26 +1014,61 @@ function App() {
   }
 
   if (serverDown) {
+    const isHostedOnline = typeof window !== 'undefined' && !/^(localhost|127\.0\.0\.1|\[::1\])$/i.test(window.location.hostname);
+    const saveCloudApi = (e) => {
+      e.preventDefault();
+      const cleaned = String(cloudApiInput || '').trim().replace(/\/+$/, '');
+      try {
+        if (cleaned) localStorage.setItem('lalani_api_base', cleaned);
+        else localStorage.removeItem('lalani_api_base');
+      } catch { /* ignore */ }
+      window.location.reload();
+    };
     return (
       <div className="server-down-overlay">
         <div className="server-down-modal">
           <FileText size={48} color="#0d9488" />
           <h2>Lalani ERP Server Offline <HelpButton title="Needs a Quick Start" doc="shortcuts#app-not-running" size={16} /></h2>
-          <p>
-            Your financial records are <strong>100% safe</strong> on your computer — nothing is lost.
-            Start the Lalani ERP background server to continue.
-          </p>
-          <div className="server-down-steps">
-            <p className="server-down-hint">How to start it:</p>
-            <ol>
-              <li>Run <code>npm start</code> or <code>node server.js</code> in the Lalani ERP folder</li>
-              <li>Or open the <strong>Lalani ERP</strong> desktop shortcut</li>
-            </ol>
-          </div>
-          <p className="server-down-safe">All your invoices, clients, and data are safely stored on your computer. They are never deleted or shared.</p>
+          {isHostedOnline ? (
+            <>
+              <p>
+                Connect this frontend to your running <strong>Render backend URL</strong> (or wait ~30–50 seconds if your Render free server is waking up).
+              </p>
+              <form onSubmit={saveCloudApi} style={{ width: '100%', display: 'flex', gap: '0.5rem', margin: '0.75rem 0' }}>
+                <input
+                  type="url"
+                  className="form-input"
+                  value={cloudApiInput}
+                  onChange={(e) => setCloudApiInput(e.target.value)}
+                  placeholder="https://your-erp-api.onrender.com"
+                  style={{ flex: 1 }}
+                  required
+                />
+                <button type="submit" className="btn btn-primary">Connect</button>
+              </form>
+              <p className="server-down-safe">
+                Tip: You can also set <code>VITE_API_URL</code> in Vercel → Settings → Environment Variables to connect automatically for everyone.
+              </p>
+            </>
+          ) : (
+            <>
+              <p>
+                Your financial records are <strong>100% safe</strong> on your computer — nothing is lost.
+                Start the Lalani ERP background server to continue.
+              </p>
+              <div className="server-down-steps">
+                <p className="server-down-hint">How to start it:</p>
+                <ol>
+                  <li>Run <code>npm start</code> or <code>node server.js</code> in the Lalani ERP folder</li>
+                  <li>Or open the <strong>Lalani ERP</strong> desktop shortcut</li>
+                </ol>
+              </div>
+              <p className="server-down-safe">All your invoices, clients, and data are safely stored on your computer. They are never deleted or shared.</p>
+            </>
+          )}
           <div className="server-down-waiting">
             <div className="server-down-spinner" />
-            <span>Starting... this page will open automatically.</span>
+            <span>{isHostedOnline ? 'Connecting to backend... this page will open automatically.' : 'Starting... this page will open automatically.'}</span>
           </div>
         </div>
       </div>

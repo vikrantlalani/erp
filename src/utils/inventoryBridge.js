@@ -95,7 +95,7 @@ const TOKEN_TTL_MS = 6 * 60 * 60 * 1000;
 const norm = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 
 async function fetchJson(url, options = {}) {
-  const signal = options.signal || AbortSignal.timeout(4000);
+  const signal = options.signal || AbortSignal.timeout(8000);
   const res = await fetch(url, { ...options, signal });
   const text = await res.text();
   let data = null;

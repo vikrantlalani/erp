@@ -25,13 +25,23 @@ import './index.css'
 window.__fgsbBooted = true;
 try { sessionStorage.removeItem('fgsb-boot-retry'); } catch { /* storage blocked */ }
 
-// Route relative /api/... requests to VITE_API_URL when deployed separately (e.g. Vercel -> Render)
-const API_BASE = String(import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
-if (API_BASE && typeof window !== 'undefined' && typeof window.fetch === 'function') {
+// Route relative /api/... requests to VITE_API_URL or saved cloud backend URL when deployed separately (e.g. Vercel -> Render)
+export const API_URL_STORAGE_KEY = 'lalani_api_base';
+export function getConfiguredApiBase() {
+  const envUrl = String(import.meta.env.VITE_API_URL || '').trim();
+  if (envUrl) return envUrl.replace(/\/+$/, '');
+  try {
+    return String(localStorage.getItem(API_URL_STORAGE_KEY) || '').trim().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
   const origFetch = window.fetch.bind(window);
   window.fetch = (input, init) => {
-    if (typeof input === 'string' && input.startsWith('/api/')) {
-      return origFetch(`${API_BASE}${input}`, init);
+    const base = getConfiguredApiBase();
+    if (base && typeof input === 'string' && input.startsWith('/api/')) {
+      return origFetch(`${base}${input}`, init);
     }
     return origFetch(input, init);
   };

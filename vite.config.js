@@ -41,6 +41,7 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
+      disable: Boolean(globalThis.process?.env?.RENDER),
       // v1.10.2 — Prior 'autoUpdate' triggered an immediate location.reload()
       // via main.jsx's onNeedRefresh handler → cashier mid-invoice would
       // lose form state on deploy. Switched to 'prompt' so the app can
@@ -272,6 +273,7 @@ export default defineConfig({
     // enough to silence noise, low enough to catch a genuine regression.
     chunkSizeWarningLimit: 900,
     rollupOptions: {
+      maxParallelFileOps: 2,
       output: {
         manualChunks: {
           // v1.10.2 — React was in the main bundle; every app-code

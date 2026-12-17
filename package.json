@@ -75,7 +75,7 @@
   ],
   "type": "module",
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0 <23.0.0"
   },
   "scripts": {
     "server": "node server.js",
@@ -83,8 +83,10 @@
     "prebuild": "node scripts/bundle-tesseract-assets.mjs",
     "dev": "node scripts/bundle-tesseract-assets.mjs && node server.js & vite",
     "dev:win": "node scripts/bundle-tesseract-assets.mjs && (start /b node server.js) && vite",
-    "build": "vite build",
-    "start": "vite build && node server.js",
+    "build": "node scripts/build.mjs",
+    "build:client": "vite build",
+    "start": "node server.js",
+    "start:local": "vite build && node server.js",
     "lint": "eslint .",
     "preview": "vite preview",
     "icons": "node scripts/generate-icons.mjs",

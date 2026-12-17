@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: lalani-erp-api
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: node server.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: ALLOW_ALL_HOSTS
+        value: "1"
+      - key: ALLOW_ALL_ORIGINS
+        value: "1"
+
